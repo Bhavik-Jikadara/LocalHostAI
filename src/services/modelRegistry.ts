@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { getConfiguredEndpoints } from '../config/settings';
+import { isEmbeddingModelName } from '../provider/capabilities';
 import type { DiscoveredModel, ProviderId, ServerEndpoint } from '../provider/types';
 import type { ServerDiscoveryService } from './serverDiscovery';
 
@@ -117,7 +118,9 @@ export class ModelRegistry implements vscode.Disposable {
   }
 }
 
-function pickDefaultModel(models: DiscoveredModel[]): DiscoveredModel | undefined {
+function pickDefaultModel(allModels: DiscoveredModel[]): DiscoveredModel | undefined {
+  // Never auto-select an embedding model: it cannot chat.
+  const models = allModels.filter((m) => !isEmbeddingModelName(m.id));
   for (const hint of PREFERRED_DEFAULT_MODELS) {
     const match = models.find((m) => m.id.toLowerCase().includes(hint));
     if (match) {

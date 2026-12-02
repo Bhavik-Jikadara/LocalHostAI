@@ -26,7 +26,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const apiKeys = new ApiKeyStore(context.secrets, logger);
   const discovery = new ServerDiscoveryService(logger);
   const registry = new ModelRegistry(context, discovery);
-  const modelInfo = new ModelInfoService(registry, logger);
+  const modelInfo = new ModelInfoService(discovery, registry, logger);
   const statusBar = new StatusBarController(discovery, registry);
   const inlineStatus = new InlineCompletionStatus();
   const inlineProvider = new LocalHostInlineCompletionProvider(registry, logger);

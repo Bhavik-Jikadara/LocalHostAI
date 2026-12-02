@@ -23,6 +23,15 @@ import { getGitApi, pickRepository } from '../services/git';
 import { resolveActiveModel, type ExtensionServices, type ResolvedModel } from '../services/llmSession';
 import { splitFirstWord, stripThinking } from '../utils/text';
 import {
+  modelNoticeFor,
+  normalizeStoredError,
+  noModelError,
+  notAChatModelError,
+  presentError,
+  toolsUnsupportedError,
+  type ErrorContext,
+} from './errorPresenter';
+import {
   ConversationStore,
   newId,
   toUiMessage,
@@ -35,6 +44,7 @@ import type {
   ContextChip,
   ExtensionToWebview,
   SlashCommandInfo,
+  UiErrorAction,
   UiMessage,
   UiPart,
   UiToolCall,
@@ -97,6 +107,7 @@ export class ChatEngine implements vscode.Disposable {
       }),
       services.registry.onDidChangeActiveModel(() => this.broadcastState()),
       services.discovery.onDidChange(() => this.broadcastState()),
+      services.modelInfo.onDidChange(() => this.broadcastState()),
       this.store.onDidChange(() => {
         for (const session of this.sessions) {
           session.postHistory();
@@ -353,30 +364,82 @@ export class ChatSession implements vscode.Disposable {
       case 'openInEditor':
         await vscode.commands.executeCommand('localhostAI.openChatInEditor', this.conversation.id);
         return;
+      case 'errorAction':
+        await this.runErrorAction(msg.action);
+        return;
+      case 'editMessage':
+        this.editMessage(msg.messageId);
+        return;
+      case 'exportChat':
+        await this.exportChat();
+        return;
     }
   }
 
   private buildState(): ViewState {
-    const { discovery, registry } = this.engine.services;
+    const { discovery, registry, modelInfo } = this.engine.services;
     const active = registry.getActiveModel();
+    const mode = this.engine.getMode();
+    const statuses = discovery.getStatuses();
+    const servers: ViewState['servers'] =
+      statuses.length === 0
+        ? 'checking'
+        : statuses.some((st) => st.state === 'online' && st.models.length > 0)
+          ? 'online'
+          : 'offline';
+    const activeCaps = active ? modelInfo.getCapabilities(active.providerId, active.modelId) : undefined;
     return {
       conversationId: this.conversation.id,
       title: this.conversation.title,
       messages: this.conversation.messages.map(toUiMessage),
       history: this.engine.store.list(),
-      models: discovery.getAllModels().map((m) => ({
+      models: modelInfo.chatModels().map((m) => ({
         key: `${m.providerId}::${m.id}`,
         label: m.id,
         group: m.providerLabel,
+        caps: {
+          tools: m.caps.tools,
+          vision: m.caps.vision,
+          thinking: m.caps.thinking,
+          loaded: m.caps.loaded,
+          parameterSize: m.caps.parameterSize,
+          quantization: m.caps.quantization,
+          contextLength: m.caps.loadedContextLength ?? m.caps.maxContextLength,
+        },
       })),
       activeModelKey: active ? `${active.providerId}::${active.modelId}` : undefined,
-      mode: this.engine.getMode(),
+      mode,
       busy: this.busy,
       chips: this.attachments.map((a) => a.chip),
       includeActiveEditor: this.includeActiveEditor,
       activeEditorLabel: this.engine.editorLabel(),
       slashCommands: PANEL_SLASH_COMMANDS,
       isEditorTab: this.isEditorTab,
+      servers,
+      hiddenModelCount: modelInfo.hiddenEmbeddingCount(),
+      modelNotice:
+        active && activeCaps ? modelNoticeFor(mode, active.modelId, activeCaps, this.errorContext(mode)) : undefined,
+    };
+  }
+
+  /** Model suggestions used by error cards and notices. */
+  private errorContext(mode: ChatMode): ErrorContext {
+    const { modelInfo, registry } = this.engine.services;
+    const active = registry.getActiveModel();
+    const activeKey = active ? `${active.providerId}:${active.modelId}` : undefined;
+    const toSuggestion = (m: { providerId: string; id: string }): { key: string; label: string } => ({
+      key: `${m.providerId}::${m.id}`,
+      label: m.id,
+    });
+    const chat = modelInfo
+      .chatModels()
+      .filter((m) => `${m.providerId}:${m.id}` !== activeKey)
+      .sort((a, b) => Number(Boolean(b.caps.loaded)) - Number(Boolean(a.caps.loaded)));
+    return {
+      mode,
+      modelLabel: active?.modelId,
+      toolModels: modelInfo.toolModelSuggestions(activeKey).map(toSuggestion),
+      chatModels: chat.map(toSuggestion),
     };
   }
 
@@ -452,8 +515,22 @@ export class ChatSession implements vscode.Disposable {
 
     if (!resolved) {
       assistant.pending = false;
-      assistant.error =
-        'No local model is selected or reachable. Start Ollama or LM Studio, then pick a model from the dropdown above.';
+      assistant.error = noModelError();
+      this.post({ type: 'message', message: toUiMessage(assistant) });
+      await this.engine.store.save(this.conversation);
+      return;
+    }
+
+    // Preflight: don't send requests the model is known to reject.
+    const caps = this.engine.services.modelInfo.getCapabilities(resolved.model.providerId, resolved.model.modelId);
+    const preflight = !caps.chat
+      ? notAChatModelError(this.errorContext(mode))
+      : mode === 'agent' && command !== 'commit' && caps.tools === 'none'
+        ? toolsUnsupportedError(this.errorContext(mode))
+        : undefined;
+    if (preflight) {
+      assistant.pending = false;
+      assistant.error = preflight;
       this.post({ type: 'message', message: toUiMessage(assistant) });
       await this.engine.store.save(this.conversation);
       return;
@@ -478,9 +555,14 @@ export class ChatSession implements vscode.Disposable {
         appendText(assistant, '\n\n_Stopped._');
       } else {
         this.engine.services.logger.error('Chat request failed', err);
-        assistant.error = describeError(err);
+        this.learnFromError(err, resolved);
+        assistant.error = presentError(err, this.errorContext(mode));
       }
     } finally {
+      // The server may have just loaded the model: refresh its real context size and state.
+      void this.engine.services.modelInfo
+        .refreshEndpoint(resolved.endpoint, [resolved.model.modelId])
+        .catch(() => undefined);
       assistant.pending = false;
       this.abort = undefined;
       this.rejectAllApprovals();
@@ -701,6 +783,95 @@ export class ChatSession implements vscode.Disposable {
     messages.splice(lastUser);
     this.postState();
     await this.send(text);
+  }
+
+  private learnFromError(err: unknown, resolved: ResolvedModel): void {
+    if (!(err instanceof LocalHostAiError)) {
+      return;
+    }
+    const { modelInfo } = this.engine.services;
+    if (err.code === 'TOOLS_UNSUPPORTED') {
+      modelInfo.learn(resolved.model.providerId, resolved.model.modelId, { tools: 'none' });
+    } else if (err.code === 'NOT_A_CHAT_MODEL') {
+      modelInfo.learn(resolved.model.providerId, resolved.model.modelId, { chat: false, tools: 'none' });
+    }
+  }
+
+  private async runErrorAction(action: UiErrorAction): Promise<void> {
+    const { discovery, registry } = this.engine.services;
+    switch (action.kind) {
+      case 'retry':
+        await this.retry();
+        return;
+      case 'switchModelRetry': {
+        const model = discovery.getAllModels().find((m) => `${m.providerId}::${m.id}` === action.modelKey);
+        if (!model) {
+          return;
+        }
+        await registry.setActiveModel(model);
+        if (this.lastAssistantFailed()) {
+          await this.retry();
+        }
+        return;
+      }
+      case 'askMode':
+        await this.engine.setMode('ask');
+        this.conversation.mode = 'ask';
+        this.postState();
+        if (this.lastAssistantFailed()) {
+          await this.retry();
+        }
+        return;
+      case 'selectModel':
+        await vscode.commands.executeCommand('localhostAI.selectModel');
+        return;
+      case 'checkServers':
+        await discovery.refreshServers();
+        this.postState();
+        return;
+      case 'openSettings':
+        await vscode.commands.executeCommand('workbench.action.openSettings', action.query ?? 'localhostAI');
+        return;
+      case 'showLog':
+        this.engine.services.logger.show();
+        return;
+      case 'newChat':
+        this.newChat();
+        return;
+    }
+  }
+
+  private lastAssistantFailed(): boolean {
+    const last = this.conversation.messages[this.conversation.messages.length - 1];
+    return Boolean(last && last.role === 'assistant' && last.error);
+  }
+
+  /** Removes a user message and everything after it, and puts its text back in the composer. */
+  private editMessage(messageId: string): void {
+    if (this.busy) {
+      return;
+    }
+    const index = this.conversation.messages.findIndex((m) => m.id === messageId && m.role === 'user');
+    if (index < 0) {
+      return;
+    }
+    const text = partsText(this.conversation.messages[index].parts);
+    this.conversation.messages.splice(index);
+    void this.engine.store.save(this.conversation);
+    this.postState();
+    this.post({ type: 'prefill', text });
+  }
+
+  private async exportChat(): Promise<void> {
+    if (this.conversation.messages.length === 0) {
+      void vscode.window.showInformationMessage('This chat is empty.');
+      return;
+    }
+    const doc = await vscode.workspace.openTextDocument({
+      language: 'markdown',
+      content: conversationToMarkdown(this.conversation),
+    });
+    await vscode.window.showTextDocument(doc, { preview: false });
   }
 
   public stop(): void {
@@ -969,12 +1140,35 @@ function dropUnansweredToolCalls(messages: ChatMessage[]): ChatMessage[] {
   ).map((m) => (m.tool_calls && m.tool_calls.length === 0 ? { role: m.role, content: m.content } : m));
 }
 
-function describeError(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  if (/does not support tools|tools? (?:is|are) not supported|tool.?call/i.test(message)) {
-    return `${message}\n\nAgent mode needs a model with tool calling (for example qwen2.5-coder, qwen3, or llama3.1). Pick another model or switch to Ask mode.`;
+/** Renders a conversation as Markdown for export. */
+function conversationToMarkdown(conversation: Conversation): string {
+  const lines: string[] = [`# ${conversation.title || 'LocalHost AI chat'}`, ''];
+  for (const message of conversation.messages) {
+    if (message.role === 'user') {
+      lines.push('## You', '');
+      if (message.chips?.length) {
+        lines.push(`_Context: ${message.chips.map((c) => c.detail ?? c.label).join(', ')}_`, '');
+      }
+      lines.push(partsText(message.parts).trim(), '');
+      continue;
+    }
+    lines.push(`## LocalHost AI${message.model ? ` (${message.model})` : ''}`, '');
+    for (const part of message.parts) {
+      if (part.kind === 'text') {
+        const text = stripThinking(part.text).trim();
+        if (text) {
+          lines.push(text, '');
+        }
+      } else {
+        lines.push(`> Tool: ${part.tool.title}${part.tool.summary ? ` (${part.tool.summary})` : ''}`, '');
+      }
+    }
+    const error = normalizeStoredError(message.error);
+    if (error) {
+      lines.push(`> **Error:** ${error.title}. ${error.detail}`, '');
+    }
   }
-  return message;
+  return lines.join('\n');
 }
 
 const LANGUAGE_ALIASES: Record<string, string> = {

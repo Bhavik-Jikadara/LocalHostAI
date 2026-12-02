@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
+import { describeCapabilities } from '../provider/capabilities';
 import type { DiscoveredModel, ServerStatus } from '../provider/types';
+import type { ModelInfoService } from '../services/modelInfoService';
 import type { ModelRegistry } from '../services/modelRegistry';
 import type { ServerDiscoveryService } from '../services/serverDiscovery';
 
@@ -12,7 +14,8 @@ type PickerItem =
  */
 export async function showModelPicker(
   discovery: ServerDiscoveryService,
-  registry: ModelRegistry
+  registry: ModelRegistry,
+  modelInfo: ModelInfoService
 ): Promise<void> {
   if (discovery.getStatuses().length === 0) {
     await vscode.window.withProgress(
@@ -29,7 +32,7 @@ export async function showModelPicker(
 
   const statuses = discovery.getStatuses();
   const active = registry.getActiveModel();
-  const items = buildPickerItems(statuses, active?.providerId, active?.modelId);
+  const items = buildPickerItems(statuses, modelInfo, active?.providerId, active?.modelId);
 
   const picked = await vscode.window.showQuickPick(items, {
     title: 'LocalHost AI: Select Local Model',
@@ -61,7 +64,7 @@ export async function showModelPicker(
         },
         () => discovery.refreshServers()
       );
-      await showModelPicker(discovery, registry);
+      await showModelPicker(discovery, registry, modelInfo);
       break;
     case 'check':
       await vscode.commands.executeCommand('localhostAI.checkServers');
@@ -74,6 +77,7 @@ export async function showModelPicker(
 
 function buildPickerItems(
   statuses: readonly ServerStatus[],
+  modelInfo: ModelInfoService,
   activeProviderId?: string,
   activeModelId?: string
 ): Array<PickerItem | vscode.QuickPickItem> {
@@ -91,16 +95,25 @@ function buildPickerItems(
       kind: vscode.QuickPickItemKind.Separator,
     });
 
-    if (status.state === 'online' && status.models.length > 0) {
-      for (const model of status.models) {
+    const chatModels = status.models.filter((m) => modelInfo.getCapabilities(m.providerId, m.id).chat);
+    if (status.state === 'online' && chatModels.length > 0) {
+      for (const model of chatModels) {
         totalModels++;
         const isActive = model.providerId === activeProviderId && model.id === activeModelId;
+        const caps = modelInfo.getCapabilities(model.providerId, model.id);
         items.push({
           kindType: 'model',
           model,
           label: `${isActive ? '$(check) ' : ''}${model.id}`,
-          description: status.endpoint.label,
-          detail: isActive ? `Active model • ${status.endpoint.baseUrl}` : status.endpoint.baseUrl,
+          description: describeCapabilities(caps).join(' · '),
+          detail: isActive ? `Active model • ${status.endpoint.baseUrl}` : undefined,
+        });
+      }
+      const hidden = status.models.length - chatModels.length;
+      if (hidden > 0) {
+        items.push({
+          label: `${hidden} embedding model${hidden === 1 ? '' : 's'} hidden (cannot chat)`,
+          kind: vscode.QuickPickItemKind.Separator,
         });
       }
     } else if (status.state === 'online') {

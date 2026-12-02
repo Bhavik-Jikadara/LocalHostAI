@@ -11,7 +11,7 @@ export function registerAllCommands(services: ExtensionServices): vscode.Disposa
   const { discovery, registry, logger, apiKeys } = services;
   return [
     vscode.commands.registerCommand('localhostAI.selectModel', () =>
-      showModelPicker(discovery, registry)
+      showModelPicker(discovery, registry, services.modelInfo)
     ),
     vscode.commands.registerCommand('localhostAI.checkServers', () =>
       checkServersCommand(discovery, logger)
