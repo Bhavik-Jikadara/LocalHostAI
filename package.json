@@ -2,7 +2,7 @@
   "name": "localhost-ai",
   "displayName": "LocalHost AI",
   "description": "Use local models from Ollama, LM Studio, or any OpenAI-compatible server directly in VS Code. Everything stays on localhost, with no telemetry.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "LocalHostAI",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -34,7 +34,8 @@
   ],
   "activationEvents": [
     "onStartupFinished",
-    "onChatParticipant:localhostai.chat"
+    "onChatParticipant:localhostai.chat",
+    "onWebviewPanel:localhostAI.chatPanel"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -121,10 +122,48 @@
         "command": "localhostAI.chat.runAction",
         "title": "Run Chat Action",
         "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.openChat",
+        "title": "Open Chat",
+        "category": "LocalHost AI",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "localhostAI.newChat",
+        "title": "New Chat",
+        "category": "LocalHost AI",
+        "icon": "$(add)"
+      },
+      {
+        "command": "localhostAI.openChatInEditor",
+        "title": "Open Chat in Editor",
+        "category": "LocalHost AI",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "localhostAI.addSelectionToChat",
+        "title": "Add Selection to Chat",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.inlineChat",
+        "title": "Inline Chat (Edit at Cursor)",
+        "category": "LocalHost AI"
       }
     ],
     "menus": {
       "editor/context": [
+        {
+          "command": "localhostAI.inlineChat",
+          "when": "!editorReadonly",
+          "group": "9_localhostAI@0"
+        },
+        {
+          "command": "localhostAI.addSelectionToChat",
+          "when": "editorHasSelection",
+          "group": "9_localhostAI@0"
+        },
         {
           "command": "localhostAI.explainSelection",
           "when": "editorHasSelection",
@@ -182,6 +221,13 @@
         {
           "command": "localhostAI.chat.runAction",
           "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "localhostAI.openChatInEditor",
+          "when": "view == localhostAI.chatView",
+          "group": "navigation@2"
         }
       ]
     },
@@ -394,6 +440,30 @@
             },
             "additionalProperties": false
           }
+        },
+        "localhostAI.agent.autoApproveEdits": {
+          "type": "boolean",
+          "default": false,
+          "description": "Agent mode: apply file edits without asking. Off by default — you review each diff in the chat."
+        },
+        "localhostAI.agent.autoApproveCommands": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Agent mode: run terminal commands without asking. **Not recommended** — commands run with your user permissions."
+        },
+        "localhostAI.agent.maxSteps": {
+          "type": "integer",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Agent mode: maximum model/tool round trips per request."
+        },
+        "localhostAI.agent.commandTimeoutMs": {
+          "type": "integer",
+          "default": 120000,
+          "minimum": 5000,
+          "maximum": 600000,
+          "description": "Agent mode: timeout for each approved terminal command."
         }
       }
     },
@@ -401,6 +471,43 @@
       {
         "vendor": "localhostai",
         "displayName": "LocalHost AI"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "localhostAI",
+          "title": "LocalHost AI",
+          "icon": "media/chat-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "localhostAI": [
+        {
+          "type": "webview",
+          "id": "localhostAI.chatView",
+          "name": "Chat"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "localhostAI.inlineChat",
+        "key": "ctrl+i",
+        "mac": "cmd+i",
+        "when": "editorTextFocus && !editorReadonly"
+      },
+      {
+        "command": "localhostAI.openChat",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l"
+      },
+      {
+        "command": "localhostAI.addSelectionToChat",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus"
       }
     ]
   },
@@ -420,9 +527,13 @@
     "@types/mocha": "^10.0.10",
     "@types/node": "^20.17.0",
     "@types/vscode": "^1.90.0",
+    "@vscode/codicons": "^0.0.46-24",
     "@vscode/test-electron": "^2.4.1",
     "@vscode/vsce": "^3.2.0",
+    "dompurify": "^3.5.0",
     "esbuild": "^0.24.2",
+    "highlight.js": "^11.12.0",
+    "marked": "^18.4.0",
     "mocha": "^10.8.2",
     "ovsx": "^0.10.2",
     "typescript": "^5.7.2"

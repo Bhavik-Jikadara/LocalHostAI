@@ -1,6 +1,9 @@
 import * as vscode from 'vscode';
 import { registerChatParticipant } from './chat/chatParticipant';
 import { registerChatActionCommand } from './chat/pendingActions';
+import { ChatEngine } from './chatView/chatEngine';
+import { ChatViewManager } from './chatView/chatViews';
+import { runInlineChat } from './commands/inlineChat';
 import { registerAllCommands } from './commands/registerCommands';
 import { LocalHostInlineCompletionProvider } from './completions/inlineCompletionProvider';
 import { registerEditPreview } from './edits/editPreview';
@@ -52,6 +55,24 @@ export function activate(context: vscode.ExtensionContext): void {
       { providedCodeActionKinds: LocalHostCodeActionProvider.providedCodeActionKinds }
     ),
     LocalLanguageModelProvider.register(services)
+  );
+
+  // Chat panel (sidebar + editor tabs) and inline chat.
+  const chatEngine = new ChatEngine(services);
+  const chatViews = new ChatViewManager(chatEngine, context.extensionUri);
+  context.subscriptions.push(
+    chatEngine,
+    chatViews,
+    ...chatViews.register(),
+    vscode.commands.registerCommand('localhostAI.openChat', () => chatViews.showSidebar()),
+    vscode.commands.registerCommand('localhostAI.newChat', async () => (await chatViews.showSidebar()).newChat()),
+    vscode.commands.registerCommand('localhostAI.openChatInEditor', (conversationId?: unknown) =>
+      chatViews.openPanel(typeof conversationId === 'string' ? conversationId : undefined)
+    ),
+    vscode.commands.registerCommand('localhostAI.addSelectionToChat', async () =>
+      (await chatViews.showSidebar()).attachSelection()
+    ),
+    vscode.commands.registerCommand('localhostAI.inlineChat', () => runInlineChat(services))
   );
 
   const chatDisposable = registerChatParticipant(services);

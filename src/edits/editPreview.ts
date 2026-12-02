@@ -150,6 +150,41 @@ export async function applyEditWithPreview(edit: ProposedEdit): Promise<boolean>
   return true;
 }
 
+export interface FileDiffHandle {
+  /** Resolves when the user clicks Apply/Discard in the diff editor title bar. */
+  readonly decision: Promise<Decision>;
+  /** Closes the diff editor and frees the proposal. */
+  close(): Promise<void>;
+}
+
+/**
+ * Opens a diff of a whole-file change proposed by the agent (works for new files too).
+ */
+export async function openProposedFileDiff(
+  fileUri: vscode.Uri,
+  exists: boolean,
+  proposed: string,
+  title: string
+): Promise<FileDiffHandle> {
+  const name = path.basename(fileUri.fsPath);
+  const right = store.create(name, proposed);
+  const left = exists ? undefined : store.create(name, '');
+  await vscode.commands.executeCommand('vscode.diff', left?.uri ?? fileUri, right.uri, title, {
+    preview: true,
+    preserveFocus: true,
+  });
+  return {
+    decision: right.decision,
+    close: async () => {
+      await closeDiffTabs(right.uri);
+      store.delete(right.uri);
+      if (left) {
+        store.delete(left.uri);
+      }
+    },
+  };
+}
+
 async function closeDiffTabs(proposalUri: vscode.Uri): Promise<void> {
   const target = proposalUri.toString();
   const tabs = vscode.window.tabGroups.all

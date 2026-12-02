@@ -101,3 +101,32 @@ export function buildNewFilePrompt(description: string, languageHint: string | u
     `Request: ${description}`
   );
 }
+
+/**
+ * Prompt for inline chat (Ctrl+I): rewrite the selection, or generate code to insert at the cursor.
+ */
+export function buildInlineEditPrompt(options: {
+  instruction: string;
+  languageId: string;
+  selection?: string;
+  before: string;
+  after: string;
+}): string {
+  const { instruction, languageId, selection, before, after } = options;
+  const surrounding =
+    `Code before the ${selection !== undefined ? 'selection' : 'cursor'}:\n${fence(languageId, before)}\n\n` +
+    `Code after the ${selection !== undefined ? 'selection' : 'cursor'}:\n${fence(languageId, after)}\n\n`;
+  if (selection !== undefined) {
+    return (
+      `${surrounding}Selected ${languageId} code:\n${fence(languageId, selection)}\n\n` +
+      `Instruction: ${instruction}\n\n` +
+      `Rewrite the selected code to follow the instruction. Keep the surrounding indentation. ` +
+      `Return ONLY the new code that replaces the selection, with no explanation.`
+    );
+  }
+  return (
+    `${surrounding}Instruction: ${instruction}\n\n` +
+    `Write the ${languageId} code to insert at the cursor, matching the surrounding indentation and style. ` +
+    `Return ONLY the code to insert, with no explanation.`
+  );
+}

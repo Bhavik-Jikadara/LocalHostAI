@@ -1,7 +1,10 @@
 import { classifyHttpError, classifyNetworkError, LocalHostAiError } from './errors';
 import { parseSseStream } from './sseParser';
+import { extractTextToolCalls, ToolCallAccumulator } from './toolCalls';
 import type {
   ChatCompletionRequest,
+  ChatMessage,
+  ChatStreamResult,
   CompletionRequest,
   DiscoveredModel,
   ServerEndpoint,
@@ -16,7 +19,7 @@ interface OpenAiModelsResponse {
 interface OpenAiCompletionResponse {
   choices?: Array<{
     text?: string;
-    message?: { content?: string };
+    message?: { content?: string | null; tool_calls?: unknown };
   }>;
 }
 
@@ -95,24 +98,45 @@ export class OpenAiCompatibleClient {
     request: ChatCompletionRequest,
     callbacks: StreamCallbacks
   ): Promise<string> {
+    return (await this.streamChat(request, callbacks)).content;
+  }
+
+  /**
+   * Streams a chat completion and also collects any tool calls the model requests.
+   * Text-encoded `<tool_call>` blocks (models without native tool support) are parsed too
+   * when `tools` were offered.
+   */
+  public async streamChat(
+    request: ChatCompletionRequest,
+    callbacks: StreamCallbacks
+  ): Promise<ChatStreamResult> {
     const baseUrl = normalizeBaseUrl(this.endpoint.baseUrl);
     const url = `${baseUrl}/chat/completions`;
     const timeoutMs = request.timeoutMs ?? 60000;
+    const hasTools = Boolean(request.tools && request.tools.length > 0);
 
-    this.logger.debug(`POST ${url} (model=${request.model}, messages=${request.messages.length})`);
+    this.logger.debug(
+      `POST ${url} (model=${request.model}, messages=${request.messages.length}, tools=${request.tools?.length ?? 0})`
+    );
+
+    const body: Record<string, unknown> = {
+      model: request.model,
+      messages: request.messages.map(serializeMessage),
+      temperature: request.temperature,
+      max_tokens: request.maxTokens,
+      stream: true,
+    };
+    if (hasTools) {
+      body.tools = request.tools;
+      body.tool_choice = 'auto';
+    }
 
     return this.runWithTimeout(
       url,
       {
         method: 'POST',
         headers: this.buildHeaders(),
-        body: JSON.stringify({
-          model: request.model,
-          messages: request.messages,
-          temperature: request.temperature,
-          max_tokens: request.maxTokens,
-          stream: true,
-        }),
+        body: JSON.stringify(body),
       },
       timeoutMs,
       request.signal,
@@ -127,16 +151,29 @@ export class OpenAiCompatibleClient {
           });
         }
 
+        const accumulator = new ToolCallAccumulator();
+        let content: string;
         if (!response.body) {
           const fallback = (await response.json().catch(() => null)) as OpenAiCompletionResponse | null;
-          const content = fallback?.choices?.[0]?.message?.content ?? '';
+          content = fallback?.choices?.[0]?.message?.content ?? '';
+          accumulator.push(fallback);
           if (content) {
             callbacks.onToken(content);
           }
-          return content;
+        } else {
+          content = await parseSseStream(response.body, callbacks.onToken, signal, (payload) =>
+            accumulator.push(payload)
+          );
         }
 
-        return parseSseStream(response.body, callbacks.onToken, signal);
+        let toolCalls = accumulator.result();
+        if (hasTools && toolCalls.length === 0) {
+          const names = new Set((request.tools ?? []).map((t) => t.function.name));
+          const parsed = extractTextToolCalls(content, names);
+          content = parsed.text;
+          toolCalls = parsed.toolCalls;
+        }
+        return { content, toolCalls };
       }
     );
   }
@@ -252,4 +289,16 @@ export class OpenAiCompatibleClient {
       externalSignal?.removeEventListener('abort', onExternalAbort);
     }
   }
+}
+
+/** Omits optional fields servers may reject when empty (e.g. `tool_calls: []`). */
+function serializeMessage(message: ChatMessage): Record<string, unknown> {
+  const out: Record<string, unknown> = { role: message.role, content: message.content };
+  if (message.tool_calls && message.tool_calls.length > 0) {
+    out.tool_calls = message.tool_calls;
+  }
+  if (message.tool_call_id) {
+    out.tool_call_id = message.tool_call_id;
+  }
+  return out;
 }

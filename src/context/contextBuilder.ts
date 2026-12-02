@@ -1,7 +1,9 @@
-import * as path from 'path';
 import * as vscode from 'vscode';
 import type { DiagnosticSummary } from '../prompts/prompts';
+import { isSensitiveFileName } from '../utils/sensitive';
 import type { ContextSnippet } from './tokenBudget';
+
+export { isSensitiveFileName };
 
 export interface BuiltEditorContext {
   snippets: ContextSnippet[];
@@ -10,8 +12,6 @@ export interface BuiltEditorContext {
   selectedText: string;
 }
 
-const SENSITIVE_FILENAME_PATTERNS = [/^\.env(\.|$)/i, /\.pem$/i, /\.key$/i, /id_rsa/i];
-
 /** Radius (in lines) of surrounding code sent around a selection or the cursor. */
 const SURROUNDING_RADIUS_LINES = 40;
 /** Files longer than this are sent as a window around the cursor instead of in full. */
@@ -19,11 +19,6 @@ const FULL_FILE_MAX_LINES = 300;
 const CURSOR_WINDOW_RADIUS_LINES = 120;
 
 const SELECTION_OMITTED_MARKER = '[... selected code omitted here; see "Selected code" above ...]';
-
-export function isSensitiveFileName(fileName: string): boolean {
-  const baseName = path.basename(fileName);
-  return SENSITIVE_FILENAME_PATTERNS.some((pattern) => pattern.test(baseName));
-}
 
 function isSafeContextDocument(doc: vscode.TextDocument): boolean {
   if (doc.uri.scheme !== 'file' && doc.uri.scheme !== 'untitled') {
@@ -72,6 +67,8 @@ export function collectEditorContext(options?: {
   includeOpenFiles?: boolean;
   maxOpenFiles?: number;
   includeDiagnostics?: boolean;
+  /** Editor to use instead of the active one (e.g. when chat runs in an editor tab). Null = none. */
+  editor?: vscode.TextEditor | null;
 }): BuiltEditorContext {
   const includeOpenFiles = options?.includeOpenFiles ?? true;
   const maxOpenFiles = options?.maxOpenFiles ?? 3;
@@ -79,7 +76,7 @@ export function collectEditorContext(options?: {
   const snippets: ContextSnippet[] = [];
   const referencedUris: vscode.Uri[] = [];
 
-  const editor = vscode.window.activeTextEditor;
+  const editor = options?.editor === undefined ? vscode.window.activeTextEditor : options.editor ?? undefined;
   const workspaceNames = vscode.workspace.workspaceFolders?.map((f) => f.name).join(', ');
   if (workspaceNames) {
     snippets.push({

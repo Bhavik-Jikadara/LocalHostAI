@@ -25,6 +25,11 @@ suite('LocalHost AI Integration Test Suite', () => {
       'localhostAI.applyProposal',
       'localhostAI.discardProposal',
       'localhostAI.chat.runAction',
+      'localhostAI.openChat',
+      'localhostAI.newChat',
+      'localhostAI.openChatInEditor',
+      'localhostAI.addSelectionToChat',
+      'localhostAI.inlineChat',
       'localhostAI.toggleInlineCompletions',
       'localhostAI.showOutput',
     ];
@@ -43,5 +48,23 @@ suite('LocalHost AI Integration Test Suite', () => {
     assert.strictEqual(config.get('previewEdits'), true);
     assert.strictEqual(config.get('autoDetectContextLength'), true);
     assert.deepStrictEqual(config.get('customPrompts'), []);
+  });
+
+  test('Chat opens in the sidebar and in an editor tab', async () => {
+    await vscode.commands.executeCommand('localhostAI.openChat');
+    await vscode.commands.executeCommand('localhostAI.openChatInEditor');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const chatTabs = vscode.window.tabGroups.all
+      .flatMap((g) => g.tabs)
+      .filter((t) => t.input instanceof vscode.TabInputWebview && t.input.viewType.includes('localhostAI.chatPanel'));
+    assert.strictEqual(chatTabs.length, 1, 'Expected one LocalHost AI chat editor tab');
+    await vscode.window.tabGroups.close(chatTabs);
+  });
+
+  test('Agent settings default to asking before edits and commands', () => {
+    const config = vscode.workspace.getConfiguration('localhostAI.agent');
+    assert.strictEqual(config.get('autoApproveEdits'), false);
+    assert.strictEqual(config.get('autoApproveCommands'), false);
+    assert.strictEqual(config.get('maxSteps'), 20);
   });
 });

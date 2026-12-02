@@ -19,6 +19,31 @@ Use local models from **Ollama**, **LM Studio**, or any **OpenAI-compatible** se
 
 ## Features
 
+### Chat panel
+
+Open the **LocalHost AI** icon in the Activity Bar (or `Ctrl+Alt+L`) for a full chat panel. Use the ↗ button or **LocalHost AI: Open Chat in Editor** to open the same chat as an editor tab.
+
+- **Ask mode** answers questions using the active editor (toggle the 👁 chip) and any files or selections you attach (📎, or **Add Selection to Chat** — `Ctrl+Alt+K`).
+- Streaming Markdown with syntax highlighting. Every code block has **Copy**, **Insert at Cursor**, **Apply** (replace the selection after a diff review), and **New File** buttons.
+- Model dropdown (all Ollama / LM Studio / custom models), **Stop**, **Regenerate**, `/` command menu (`/explain`, `/fix`, `/refactor`, `/docstring`, `/tests`, `/new`, `/commit`, `/prompt`, `/clear`), and saved chat **history** per workspace.
+- Reasoning from models like Qwen3 / DeepSeek-R1 (`<think>…</think>`) is folded into a collapsible "Thought process" section.
+
+### Agent mode
+
+Switch the panel to **Agent** and describe a task. The model works in steps using these tools:
+
+| Tool | Runs | What it does |
+| --- | --- | --- |
+| `list_files`, `read_file`, `search_text` | automatically | Explore the workspace (sensitive files such as `.env` and keys are blocked). |
+| `edit_file`, `write_file` | **after you approve** | Shows the change as a diff in the chat — **Apply**, **Reject**, or **Open Diff** in the editor. |
+| `run_command` | **after you approve** | Runs a command in your shell in the workspace root and returns the output (builds, tests, linters). |
+
+The agent can only touch files inside the open workspace folder. It needs a model with tool calling — qwen2.5-coder, qwen3, and llama3.1 work well; models without tool support (e.g. gemma3) get a clear error. Tool calls that local models write as text (`<tool_call>`, `<tools>`, or bare JSON) are recognized too.
+
+### Inline chat
+
+Press `Ctrl+I` (`Cmd+I` on macOS) in the editor, describe a change, and review it as a diff. With a selection it rewrites the selection; without one it inserts code at the cursor. Discarded changes can be refined and regenerated. If GitHub Copilot is also installed, rebind one of the two `Ctrl+I` commands in Keyboard Shortcuts.
+
 ### Editor actions (right-click menu, lightbulb, or Command Palette)
 
 | Command | What it does |
@@ -118,6 +143,10 @@ Placeholders: `${selection}`, `${file}`, `${fileName}`, `${language}`, `${input}
 | `localhostAI.previewEdits` | `true` | Show a diff and ask before applying generated edits. |
 | `localhostAI.customPrompts` | `[]` | Reusable prompt templates (see above). |
 | `localhostAI.languageModelProvider.enabled` | `true` | Offer local models in VS Code's Chat model picker (VS Code 1.104+). |
+| `localhostAI.agent.autoApproveEdits` | `false` | Agent mode: apply edits without asking. |
+| `localhostAI.agent.autoApproveCommands` | `false` | Agent mode: run commands without asking (not recommended). |
+| `localhostAI.agent.maxSteps` | `20` | Agent mode: maximum model/tool round trips per request. |
+| `localhostAI.agent.commandTimeoutMs` | `120000` | Agent mode: timeout per approved command. |
 
 ### Per-Model Overrides Example
 
@@ -140,6 +169,7 @@ Placeholders: `${selection}`, `${file}`, `${fileName}`, `${language}`, `${input}
 - **Zero telemetry:** No analytics, no crash reporting, no usage tracking, and no third-party cloud API calls.
 - **Background context guardrails:** Automatic open-file context and custom-prompt placeholders skip `.env*`, `*.pem`, `*.key`, and `id_rsa` files. Files you explicitly attach with `#file` are sent as you asked.
 - **Secrets stay in the keychain:** The custom server API key can be stored with VS Code SecretStorage instead of `settings.json`.
+- **Agent guardrails:** Agent tools are confined to the open workspace folder, never read `.env`/key files, and every edit and command waits for your approval unless you turn on auto-approve.
 - **Same hosts only:** Context-window detection calls the same configured Ollama / LM Studio hosts (`/api/show`, `/api/v0/models`). Commit messages read your diff through VS Code's built-in Git extension and send it only to your local model.
 
 ---
@@ -163,3 +193,13 @@ LocalHost AI is an independent project, not affiliated with or endorsed by Ollam
 ## License
 
 [MIT](LICENSE)
+
+---
+
+## Building a Release
+
+```bash
+npm run package
+```
+
+Writes `release/localhost-ai-<version>.vsix`. The `release/` folder keeps every packaged version locally and is not committed to Git.

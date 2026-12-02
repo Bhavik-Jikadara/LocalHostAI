@@ -124,3 +124,11 @@ export function splitFirstWord(text: string): { first: string; rest: string } {
   }
   return { first: match[1], rest: match[2] };
 }
+
+/**
+ * Removes `<think>...</think>` reasoning blocks (emitted by Qwen3, DeepSeek-R1 and similar models)
+ * so they are not replayed into later prompts. An unterminated block is removed to the end.
+ */
+export function stripThinking(text: string): string {
+  return text.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, '').replace(/^\s+/, '');
+}

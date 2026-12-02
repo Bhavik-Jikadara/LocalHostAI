@@ -283,7 +283,7 @@ async function prepareCustomPrompt(
   return prompt === undefined ? undefined : { prompt, mode: custom.mode };
 }
 
-function formatSlashCommandPrompt(command: string | undefined, rawPrompt: string, languageId?: string): string {
+export function formatSlashCommandPrompt(command: string | undefined, rawPrompt: string, languageId?: string): string {
   const prompt = rawPrompt.trim();
   const applyHint = ' Put the complete replacement for the selected code in the first fenced code block.';
   switch (command) {

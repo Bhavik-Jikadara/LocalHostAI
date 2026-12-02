@@ -25,11 +25,37 @@ export interface ServerStatus {
   checkedAt: number;
 }
 
-export type ChatRole = 'system' | 'user' | 'assistant';
+export type ChatRole = 'system' | 'user' | 'assistant' | 'tool';
+
+/** An OpenAI-style function call requested by the model. `arguments` is a JSON string. */
+export interface ToolCall {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
+}
 
 export interface ChatMessage {
   role: ChatRole;
   content: string;
+  /** Present on assistant messages that request tool calls. */
+  tool_calls?: ToolCall[];
+  /** Present on `tool` messages: the call this result answers. */
+  tool_call_id?: string;
+}
+
+/** OpenAI-style function tool definition (JSON Schema parameters). */
+export interface ToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface ChatStreamResult {
+  content: string;
+  toolCalls: ToolCall[];
 }
 
 export interface ChatCompletionRequest {
@@ -37,6 +63,7 @@ export interface ChatCompletionRequest {
   messages: ChatMessage[];
   temperature: number;
   maxTokens: number;
+  tools?: ToolDefinition[];
   signal?: AbortSignal;
   timeoutMs?: number;
 }

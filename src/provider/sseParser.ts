@@ -39,6 +39,9 @@ export class SseLineDecoder {
   private buffer = '';
   private done = false;
 
+  /** @param onPayload Optional hook receiving every parsed JSON chunk (e.g. for tool calls). */
+  constructor(private readonly onPayload?: (payload: unknown) => void) {}
+
   public push(chunk: string): string[] {
     if (this.done) {
       return [];
@@ -105,6 +108,7 @@ export class SseLineDecoder {
 
     try {
       const parsed: unknown = JSON.parse(data);
+      this.onPayload?.(parsed);
       return extractChunkText(parsed);
     } catch {
       // Ignore partial or non-JSON SSE control frames without breaking the stream.
@@ -119,11 +123,12 @@ export class SseLineDecoder {
 export async function parseSseStream(
   body: ReadableStream<Uint8Array>,
   onToken: (token: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onPayload?: (payload: unknown) => void
 ): Promise<string> {
   const reader = body.getReader();
   const textDecoder = new TextDecoder('utf-8');
-  const sseDecoder = new SseLineDecoder();
+  const sseDecoder = new SseLineDecoder(onPayload);
   let fullText = '';
 
   const onAbort = (): void => {
