@@ -7,6 +7,9 @@ out/
 out-test/
 .vscode-test/
 *.vsix
+
+# Packaged releases (kept locally, one .vsix per version)
+release/
 *.tsbuildinfo
 
 # Logs & OS artifacts

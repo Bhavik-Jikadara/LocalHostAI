@@ -12,3 +12,4 @@ esbuild.mjs
 **/*.map
 **/*.ts
 *.vsix
+release/**

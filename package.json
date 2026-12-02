@@ -414,7 +414,7 @@
     "test:unit": "npm run compile-tests && node --test out-test/test/unit/*.test.js",
     "test:integration": "npm run compile-tests && npm run build && node out-test/test/integration/runTest.js",
     "test": "npm run check-types && npm run test:unit",
-    "package": "vsce package"
+    "package": "node -e \"require('fs').mkdirSync('release',{recursive:true})\" && vsce package --out release/"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
