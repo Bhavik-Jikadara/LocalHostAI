@@ -1,0 +1,255 @@
+import { classifyHttpError, classifyNetworkError, LocalHostAiError } from './errors';
+import { parseSseStream } from './sseParser';
+import type {
+  ChatCompletionRequest,
+  CompletionRequest,
+  DiscoveredModel,
+  ServerEndpoint,
+  StreamCallbacks,
+} from './types';
+import type { Logger } from '../utils/logger';
+
+interface OpenAiModelsResponse {
+  data?: Array<{ id?: string }>;
+}
+
+interface OpenAiCompletionResponse {
+  choices?: Array<{
+    text?: string;
+    message?: { content?: string };
+  }>;
+}
+
+/**
+ * Normalizes and validates a user-configured OpenAI-compatible base URL.
+ * Only http: and https: URLs are accepted.
+ */
+export function normalizeBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    throw new LocalHostAiError('INVALID_URL', 'Server URL is empty.');
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch (err) {
+    throw new LocalHostAiError('INVALID_URL', `Invalid server URL: ${rawUrl}`, {
+      endpointUrl: rawUrl,
+      cause: err,
+    });
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new LocalHostAiError(
+      'INVALID_URL',
+      `Unsupported URL protocol '${parsed.protocol}' for ${rawUrl}. Only http and https are allowed.`,
+      { endpointUrl: rawUrl }
+    );
+  }
+
+  return trimmed;
+}
+
+/**
+ * Unified OpenAI-compatible HTTP client used for Ollama, LM Studio, and custom local servers.
+ * Uses Node's built-in fetch with AbortController timeouts and SSE streaming.
+ */
+export class OpenAiCompatibleClient {
+  constructor(
+    private readonly endpoint: ServerEndpoint,
+    private readonly logger: Logger
+  ) {}
+
+  public async listModels(options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<DiscoveredModel[]> {
+    const baseUrl = normalizeBaseUrl(this.endpoint.baseUrl);
+    const url = `${baseUrl}/models`;
+    const timeoutMs = options?.timeoutMs ?? 2000;
+
+    return this.runWithTimeout(url, { method: 'GET' }, timeoutMs, options?.signal, async (response) => {
+      if (!response.ok) {
+        const bodyText = await response.text().catch(() => '');
+        throw classifyHttpError(response.status, bodyText, {
+          providerId: this.endpoint.id,
+          label: this.endpoint.label,
+          endpointUrl: baseUrl,
+        });
+      }
+
+      const payload = (await response.json()) as OpenAiModelsResponse;
+      const rawModels = Array.isArray(payload.data) ? payload.data : [];
+
+      return rawModels
+        .map((entry) => entry.id?.trim())
+        .filter((id): id is string => Boolean(id))
+        .map((id) => ({
+          id,
+          providerId: this.endpoint.id,
+          providerLabel: this.endpoint.label,
+          baseUrl,
+        }));
+    });
+  }
+
+  public async streamChatCompletions(
+    request: ChatCompletionRequest,
+    callbacks: StreamCallbacks
+  ): Promise<string> {
+    const baseUrl = normalizeBaseUrl(this.endpoint.baseUrl);
+    const url = `${baseUrl}/chat/completions`;
+    const timeoutMs = request.timeoutMs ?? 60000;
+
+    this.logger.debug(`POST ${url} (model=${request.model}, messages=${request.messages.length})`);
+
+    return this.runWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: this.buildHeaders(),
+        body: JSON.stringify({
+          model: request.model,
+          messages: request.messages,
+          temperature: request.temperature,
+          max_tokens: request.maxTokens,
+          stream: true,
+        }),
+      },
+      timeoutMs,
+      request.signal,
+      async (response, signal) => {
+        if (!response.ok) {
+          const bodyText = await response.text().catch(() => '');
+          throw classifyHttpError(response.status, bodyText, {
+            providerId: this.endpoint.id,
+            label: this.endpoint.label,
+            endpointUrl: baseUrl,
+            modelId: request.model,
+          });
+        }
+
+        if (!response.body) {
+          const fallback = (await response.json().catch(() => null)) as OpenAiCompletionResponse | null;
+          const content = fallback?.choices?.[0]?.message?.content ?? '';
+          if (content) {
+            callbacks.onToken(content);
+          }
+          return content;
+        }
+
+        return parseSseStream(response.body, callbacks.onToken, signal);
+      }
+    );
+  }
+
+  /**
+   * Sends a Fill-In-The-Middle (FIM) completion request to /completions.
+   * Used by the inline completion provider for low-latency cursor completions.
+   */
+  public async completeFim(request: CompletionRequest): Promise<string> {
+    const baseUrl = normalizeBaseUrl(this.endpoint.baseUrl);
+    const url = `${baseUrl}/completions`;
+    const timeoutMs = request.timeoutMs ?? 15000;
+
+    this.logger.debug(`POST ${url} (model=${request.model}, maxTokens=${request.maxTokens})`);
+
+    const body: Record<string, unknown> = {
+      model: request.model,
+      prompt: request.prompt,
+      temperature: request.temperature,
+      max_tokens: request.maxTokens,
+      stream: false,
+    };
+    if (request.suffix !== undefined) {
+      body.suffix = request.suffix;
+    }
+    if (request.stop && request.stop.length > 0) {
+      body.stop = request.stop;
+    }
+
+    return this.runWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: this.buildHeaders(),
+        body: JSON.stringify(body),
+      },
+      timeoutMs,
+      request.signal,
+      async (response) => {
+        if (!response.ok) {
+          const bodyText = await response.text().catch(() => '');
+          throw classifyHttpError(response.status, bodyText, {
+            providerId: this.endpoint.id,
+            label: this.endpoint.label,
+            endpointUrl: baseUrl,
+            modelId: request.model,
+          });
+        }
+
+        const payload = (await response.json()) as OpenAiCompletionResponse;
+        return payload.choices?.[0]?.text ?? '';
+      }
+    );
+  }
+
+  private buildHeaders(): Record<string, string> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (this.endpoint.apiKey?.trim()) {
+      headers.Authorization = `Bearer ${this.endpoint.apiKey.trim()}`;
+    }
+    return headers;
+  }
+
+  private async runWithTimeout<T>(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number,
+    externalSignal: AbortSignal | undefined,
+    handler: (response: Response, signal: AbortSignal) => Promise<T>
+  ): Promise<T> {
+    if (externalSignal?.aborted) {
+      throw new LocalHostAiError('ABORTED', 'Request was cancelled.', {
+        providerId: this.endpoint.id,
+        endpointUrl: this.endpoint.baseUrl,
+      });
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    const onExternalAbort = (): void => {
+      controller.abort();
+    };
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    try {
+      const response = await fetch(url, {
+        ...init,
+        headers: {
+          ...this.buildHeaders(),
+          ...(init.headers as Record<string, string> | undefined),
+        },
+        signal: controller.signal,
+      });
+      return await handler(response, controller.signal);
+    } catch (err) {
+      throw classifyNetworkError(err, {
+        providerId: this.endpoint.id,
+        label: this.endpoint.label,
+        endpointUrl: this.endpoint.baseUrl,
+        timedOut,
+        timeoutMs,
+      });
+    } finally {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}

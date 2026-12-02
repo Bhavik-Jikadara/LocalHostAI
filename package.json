@@ -1,0 +1,262 @@
+{
+  "name": "localhost-ai",
+  "displayName": "LocalHost AI",
+  "description": "Use local models from Ollama, LM Studio, or any OpenAI-compatible server directly in VS Code. Everything stays on localhost, with no telemetry.",
+  "version": "0.1.0",
+  "publisher": "LocalHostAI",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Bhavik-Jikadara/LocalHostAI.git"
+  },
+  "homepage": "https://github.com/Bhavik-Jikadara/LocalHostAI/README.md",
+  "bugs": {
+    "url": "https://github.com/Bhavik-Jikadara/LocalHostAI/issues"
+  },
+  "engines": {
+    "vscode": "^1.90.0",
+    "node": ">=18.0.0"
+  },
+  "categories": [
+    "AI",
+    "Chat",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "ollama",
+    "lm studio",
+    "local llm",
+    "offline ai",
+    "localhost",
+    "chat",
+    "code assistant"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onChatParticipant:localhostai.chat"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "localhostAI.selectModel",
+        "title": "Select Model",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.checkServers",
+        "title": "Check Server Status",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.explainSelection",
+        "title": "Explain Selection",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.refactorSelection",
+        "title": "Refactor Selection",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.addDocstring",
+        "title": "Add Docstring",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.toggleInlineCompletions",
+        "title": "Toggle Inline Completions",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.showOutput",
+        "title": "Show Output Log",
+        "category": "LocalHost AI"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "localhostAI.explainSelection",
+          "when": "editorHasSelection",
+          "group": "9_localhostAI@1"
+        },
+        {
+          "command": "localhostAI.refactorSelection",
+          "when": "editorHasSelection && !editorReadonly",
+          "group": "9_localhostAI@2"
+        },
+        {
+          "command": "localhostAI.addDocstring",
+          "when": "editorHasSelection && !editorReadonly",
+          "group": "9_localhostAI@3"
+        }
+      ]
+    },
+    "chatParticipants": [
+      {
+        "id": "localhostai.chat",
+        "name": "localhost",
+        "fullName": "LocalHost AI",
+        "description": "Chat and code with local LLMs (Ollama, LM Studio, or OpenAI-compatible servers)",
+        "isSticky": true,
+        "commands": [
+          {
+            "name": "explain",
+            "description": "Explain the selected code or active file"
+          },
+          {
+            "name": "refactor",
+            "description": "Suggest a refactoring for the selected code"
+          },
+          {
+            "name": "docstring",
+            "description": "Generate a docstring or doc comment for the selected code"
+          }
+        ]
+      }
+    ],
+    "configuration": {
+      "title": "LocalHost AI",
+      "properties": {
+        "localhostAI.ollamaUrl": {
+          "type": "string",
+          "default": "http://localhost:11434/v1",
+          "description": "OpenAI-compatible base URL for Ollama. Leave empty to disable Ollama discovery."
+        },
+        "localhostAI.lmStudioUrl": {
+          "type": "string",
+          "default": "http://localhost:1234/v1",
+          "description": "OpenAI-compatible base URL for LM Studio. Leave empty to disable LM Studio discovery."
+        },
+        "localhostAI.customServerName": {
+          "type": "string",
+          "default": "Custom",
+          "description": "Display label for the custom OpenAI-compatible server."
+        },
+        "localhostAI.customServerUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Optional OpenAI-compatible base URL for a custom local server (e.g. http://localhost:8080/v1 for llama.cpp or vLLM)."
+        },
+        "localhostAI.customServerApiKey": {
+          "type": "string",
+          "default": "",
+          "description": "Optional Bearer token sent only to localhostAI.customServerUrl if your local server requires authentication."
+        },
+        "localhostAI.temperature": {
+          "type": "number",
+          "default": 0.2,
+          "minimum": 0,
+          "maximum": 2,
+          "description": "Default sampling temperature for chat and code actions."
+        },
+        "localhostAI.contextLength": {
+          "type": "integer",
+          "default": 8192,
+          "minimum": 512,
+          "maximum": 131072,
+          "description": "Default context window token budget used to trim chat history and workspace context."
+        },
+        "localhostAI.maxResponseTokens": {
+          "type": "integer",
+          "default": 1024,
+          "minimum": 64,
+          "maximum": 32768,
+          "description": "Default maximum tokens generated per response."
+        },
+        "localhostAI.systemPrompt": {
+          "type": "string",
+          "default": "You are LocalHost AI, a concise, accurate coding assistant running locally on the developer's machine. Prefer clear, idiomatic code and brief explanations.",
+          "description": "Default system prompt sent to local models."
+        },
+        "localhostAI.modelOverrides": {
+          "type": "object",
+          "default": {},
+          "description": "Per-model parameter overrides keyed by model ID (e.g. \"qwen2.5-coder:7b\") or \"provider:modelId\".",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "temperature": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 2
+              },
+              "contextLength": {
+                "type": "integer",
+                "minimum": 512,
+                "maximum": 131072
+              },
+              "maxResponseTokens": {
+                "type": "integer",
+                "minimum": 64,
+                "maximum": 32768
+              },
+              "systemPrompt": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "localhostAI.discoveryTimeoutMs": {
+          "type": "integer",
+          "default": 1500,
+          "minimum": 250,
+          "maximum": 10000,
+          "description": "Timeout in milliseconds when probing local servers on startup or refresh."
+        },
+        "localhostAI.requestTimeoutMs": {
+          "type": "integer",
+          "default": 60000,
+          "minimum": 5000,
+          "maximum": 600000,
+          "description": "Timeout in milliseconds for chat, code action, and completion requests."
+        },
+        "localhostAI.inlineCompletions.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable experimental fill-in-the-middle inline completions (off by default)."
+        },
+        "localhostAI.inlineCompletions.debounceMs": {
+          "type": "integer",
+          "default": 400,
+          "minimum": 100,
+          "maximum": 3000,
+          "description": "Debounce delay in milliseconds before sending an inline completion request."
+        },
+        "localhostAI.inlineCompletions.maxTokens": {
+          "type": "integer",
+          "default": 128,
+          "minimum": 16,
+          "maximum": 512,
+          "description": "Maximum tokens to generate for each inline completion."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build:prod",
+    "check-types": "tsc --noEmit",
+    "build": "node esbuild.mjs",
+    "build:prod": "node esbuild.mjs --production",
+    "watch": "node esbuild.mjs --watch",
+    "compile-tests": "tsc -p tsconfig.test.json",
+    "test:unit": "npm run compile-tests && node --test out-test/test/unit/*.test.js",
+    "test:integration": "npm run compile-tests && npm run build && node out-test/test/integration/runTest.js",
+    "test": "npm run check-types && npm run test:unit",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^20.17.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/test-electron": "^2.4.1",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.24.2",
+    "mocha": "^10.8.2",
+    "ovsx": "^0.10.2",
+    "typescript": "^5.7.2"
+  }
+}
