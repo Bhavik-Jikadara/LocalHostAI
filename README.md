@@ -13,10 +13,61 @@ Use local models from **Ollama**, **LM Studio**, or any **OpenAI-compatible** se
    ```text
    $(hubot) Ollama: qwen2.5-coder:7b
    ```
-3. Chat in the VS Code Chat view with `@localhost` (including `/explain`, `/refactor`, `/docstring` and conversation history), or select code in any editor, right-click, and run:
-   - **LocalHost AI: Explain Selection** (streams explanation to a Markdown pane beside your code)
-   - **LocalHost AI: Refactor Selection** (replaces selection with undoable `Ctrl+Z` support)
-   - **LocalHost AI: Add Docstring** (adds idiomatic doc comments directly to your selection)
+3. Chat in the VS Code Chat view with `@localhost`, or select code in any editor, right-click, and run a LocalHost AI action.
+
+---
+
+## Features
+
+### Editor actions (right-click menu, lightbulb, or Command Palette)
+
+| Command | What it does |
+| --- | --- |
+| **Explain Selection** | Streams an explanation into a Markdown pane beside your code (whole file if nothing is selected). |
+| **Refactor Selection** | Rewrites the selection, shown as a diff you **Apply** or **Discard**. |
+| **Add Docstring** | Adds idiomatic doc comments to the selection, with diff preview. |
+| **Fix Problems** | Fixes the errors/warnings at the cursor or in the selection, using the editor's diagnostics. Also offered as **Fix with LocalHost AI** in the lightbulb (`Ctrl+.`). Rewrites the enclosing function when one exists so real fixes have room. |
+| **Generate Unit Tests** | Writes tests for the selection or file into a new editor, using the framework your project already uses (Vitest, Jest, Mocha, pytest, …). |
+| **Generate Commit Message** | ✨ button in the Source Control view. Streams a message for your staged changes (or all changes if nothing is staged) into the commit box, matching your repository's recent commit style. |
+| **Run Custom Prompt...** | Runs one of your own prompt templates (see below). |
+
+Every generated edit opens as a side-by-side diff first. Apply it from the notification or the ✓ / discard buttons in the diff editor's title bar. Turn this off with `localhostAI.previewEdits`.
+
+### `@localhost` chat
+
+| Command | What it does |
+| --- | --- |
+| `/explain` | Explain the selected code or active file. |
+| `/refactor`, `/docstring`, `/fix` | Suggest a change; click **Apply to Selection** to review it as a diff and apply it. `/fix` includes the editor's reported problems. |
+| `/tests` | Generate unit tests; click **Open in New Editor**. |
+| `/commit` | Write a commit message for the staged changes; click **Use as Commit Message**. |
+| `/new` | Create a new file from a description. |
+| `/prompt <name> [input]` | Run a custom prompt template. |
+
+Chat honours `#file` and `#selection` references and keeps conversation history within the context budget.
+
+### Your local models in VS Code's model picker
+
+On VS Code 1.104+, discovered models are also offered in VS Code's built-in Chat model picker (vendor **LocalHost AI**), so other chat features and extensions using `vscode.lm` can use them. Disable with `localhostAI.languageModelProvider.enabled`.
+
+### Inline completions
+
+Opt-in fill-in-the-middle completions. Toggle them from the `$(sparkle) Inline` status bar item or **LocalHost AI: Toggle Inline Completions**.
+
+### Custom prompts
+
+```json
+"localhostAI.customPrompts": [
+  { "name": "review", "description": "Code review", "prompt": "Review this ${language} code for bugs and risky patterns:
+${selection}" },
+  { "name": "ts2py", "mode": "newFile", "prompt": "Port this TypeScript to idiomatic Python:
+${selection}" },
+  { "name": "translate-comments", "mode": "replace", "prompt": "Translate the comments in this code to ${input}. Return only the code.
+${selection}" }
+]
+```
+
+Placeholders: `${selection}`, `${file}`, `${fileName}`, `${language}`, `${input}` (prompts you, or takes the text after the name in `/prompt`). Modes: `markdown` (default, answer beside the editor), `replace` (replaces the selection via diff preview), `newFile`.
 
 ---
 
@@ -52,9 +103,10 @@ Use local models from **Ollama**, **LM Studio**, or any **OpenAI-compatible** se
 | `localhostAI.lmStudioUrl` | `http://localhost:1234/v1` | LM Studio OpenAI-compatible base URL (empty to disable). |
 | `localhostAI.customServerName` | `Custom` | Display label for the custom server. |
 | `localhostAI.customServerUrl` | `""` | Optional base URL for a third OpenAI-compatible server. |
-| `localhostAI.customServerApiKey` | `""` | Optional Bearer token sent only to `customServerUrl`. |
+| `localhostAI.customServerApiKey` | `""` | *Deprecated.* Plain-text Bearer token for `customServerUrl`. Prefer **LocalHost AI: Set Custom Server API Key (Secure)**, which stores it in your OS keychain. |
 | `localhostAI.temperature` | `0.2` | Default sampling temperature (`0`–`2`). |
 | `localhostAI.contextLength` | `8192` | Token budget used to trim chat history and file context. |
+| `localhostAI.autoDetectContextLength` | `true` | Read each model's context window from Ollama / LM Studio and cap `contextLength` to it (never raises it). |
 | `localhostAI.maxResponseTokens` | `1024` | Maximum response tokens per generation. |
 | `localhostAI.systemPrompt` | *(coding assistant prompt)* | Default system prompt sent to local models. |
 | `localhostAI.modelOverrides` | `{}` | Per-model overrides keyed by `"modelId"` or `"provider:modelId"`. |
@@ -63,6 +115,9 @@ Use local models from **Ollama**, **LM Studio**, or any **OpenAI-compatible** se
 | `localhostAI.inlineCompletions.enabled` | `false` | Opt-in Fill-In-The-Middle inline completions. |
 | `localhostAI.inlineCompletions.debounceMs` | `400` | Debounce delay before requesting inline completions. |
 | `localhostAI.inlineCompletions.maxTokens` | `128` | Max tokens for each inline completion. |
+| `localhostAI.previewEdits` | `true` | Show a diff and ask before applying generated edits. |
+| `localhostAI.customPrompts` | `[]` | Reusable prompt templates (see above). |
+| `localhostAI.languageModelProvider.enabled` | `true` | Offer local models in VS Code's Chat model picker (VS Code 1.104+). |
 
 ### Per-Model Overrides Example
 
@@ -83,7 +138,9 @@ Use local models from **Ollama**, **LM Studio**, or any **OpenAI-compatible** se
 
 - **100% local by default:** LocalHost AI sends requests **only** to the server URLs you configure (`http://localhost:11434/v1`, `http://localhost:1234/v1`, or your custom URL).
 - **Zero telemetry:** No analytics, no crash reporting, no usage tracking, and no third-party cloud API calls.
-- **Background context guardrails:** Automatic open-file context skips `.env*`, `*.pem`, `*.key`, and `id_rsa` files.
+- **Background context guardrails:** Automatic open-file context and custom-prompt placeholders skip `.env*`, `*.pem`, `*.key`, and `id_rsa` files. Files you explicitly attach with `#file` are sent as you asked.
+- **Secrets stay in the keychain:** The custom server API key can be stored with VS Code SecretStorage instead of `settings.json`.
+- **Same hosts only:** Context-window detection calls the same configured Ollama / LM Studio hosts (`/api/show`, `/api/v0/models`). Commit messages read your diff through VS Code's built-in Git extension and send it only to your local model.
 
 ---
 

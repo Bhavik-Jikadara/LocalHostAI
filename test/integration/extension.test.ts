@@ -16,6 +16,15 @@ suite('LocalHost AI Integration Test Suite', () => {
       'localhostAI.explainSelection',
       'localhostAI.refactorSelection',
       'localhostAI.addDocstring',
+      'localhostAI.fixProblems',
+      'localhostAI.generateTests',
+      'localhostAI.generateCommitMessage',
+      'localhostAI.runCustomPrompt',
+      'localhostAI.setCustomServerApiKey',
+      'localhostAI.clearCustomServerApiKey',
+      'localhostAI.applyProposal',
+      'localhostAI.discardProposal',
+      'localhostAI.chat.runAction',
       'localhostAI.toggleInlineCompletions',
       'localhostAI.showOutput',
     ];
@@ -31,5 +40,8 @@ suite('LocalHost AI Integration Test Suite', () => {
     assert.strictEqual(config.get('lmStudioUrl'), 'http://localhost:1234/v1');
     assert.strictEqual(config.get('inlineCompletions.enabled'), false);
     assert.strictEqual(config.get('contextLength'), 8192);
+    assert.strictEqual(config.get('previewEdits'), true);
+    assert.strictEqual(config.get('autoDetectContextLength'), true);
+    assert.deepStrictEqual(config.get('customPrompts'), []);
   });
 });
