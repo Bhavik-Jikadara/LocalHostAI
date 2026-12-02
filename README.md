@@ -25,7 +25,10 @@ Open the **LocalHost AI** icon in the Activity Bar (or `Ctrl+Alt+L`) for a full 
 
 - **Ask mode** answers questions using the active editor (toggle the 👁 chip) and any files or selections you attach (📎, or **Add Selection to Chat** — `Ctrl+Alt+K`).
 - Streaming Markdown with syntax highlighting. Every code block has **Copy**, **Insert at Cursor**, **Apply** (replace the selection after a diff review), and **New File** buttons.
-- Model dropdown (all Ollama / LM Studio / custom models), **Stop**, **Regenerate**, `/` command menu (`/explain`, `/fix`, `/refactor`, `/docstring`, `/tests`, `/new`, `/commit`, `/prompt`, `/clear`), and saved chat **history** per workspace.
+- Searchable **model picker** grouped by server, showing what each model can do (🛠 tools, 👁 vision, 💡 thinking), its size, quantization, context window, and whether it is loaded in memory. Embedding models are hidden because they cannot chat.
+- Errors appear as cards with one-click fixes: **Use <model>** (switch and retry), **Use Ask mode**, **Retry**, **Check servers**, or the relevant setting.
+- **Edit and resend** any of your messages (✏ on hover) and **Export** a chat as Markdown.
+- **Stop**, **Regenerate**, `/` command menu (`/explain`, `/fix`, `/refactor`, `/docstring`, `/tests`, `/new`, `/commit`, `/prompt`, `/clear`), and saved chat **history** per workspace.
 - Reasoning from models like Qwen3 / DeepSeek-R1 (`<think>…</think>`) is folded into a collapsible "Thought process" section.
 
 ### Agent mode
@@ -38,7 +41,7 @@ Switch the panel to **Agent** and describe a task. The model works in steps usin
 | `edit_file`, `write_file` | **after you approve** | Shows the change as a diff in the chat — **Apply**, **Reject**, or **Open Diff** in the editor. |
 | `run_command` | **after you approve** | Runs a command in your shell in the workspace root and returns the output (builds, tests, linters). |
 
-The agent can only touch files inside the open workspace folder. It needs a model with tool calling — qwen2.5-coder, qwen3, and llama3.1 work well; models without tool support (e.g. gemma3) get a clear error. Tool calls that local models write as text (`<tool_call>`, `<tools>`, or bare JSON) are recognized too.
+The agent can only touch files inside the open workspace folder. It needs a model with tool calling (see [Which models work](#which-models-work)). If the selected model can't use tools, a notice above the input says so before you send, with a button to switch to the best installed tool-capable model or to Ask mode. Tool calls that local models write as text (`<tool_call>`, `<tools>`, or bare JSON) are recognized too.
 
 ### Inline chat
 
@@ -118,6 +121,21 @@ Placeholders: `${selection}`, `${file}`, `${fileName}`, `${language}`, `${input}
 | **LM Studio** | `http://localhost:1234/v1` | Ensure a model is loaded in LM Studio's Local Server tab. |
 | **Custom OpenAI-Compatible** | *(disabled by default)* | Works with `llama.cpp` server, vLLM, LocalAI, etc. Set `localhostAI.customServerUrl`. |
 
+### Which models work
+
+LocalHost AI asks each server what every model can do: Ollama's `/api/show` capabilities and `/api/ps`, and LM Studio's `/api/v0/models`. For custom servers it guesses from the model name. What it learns from errors (for example "does not support tools") is remembered for the session.
+
+| Model family | Ask mode | Agent mode (tools) | Notes |
+| --- | --- | --- | --- |
+| qwen2.5-coder, qwen3-coder | ✅ | ✅ native | Best default for coding. |
+| qwen3, qwen3.5 | ✅ | ✅ native | Thinking models; reasoning is folded away. |
+| llama3.1 / 3.2 / 3.3, mistral, ministral, granite3, gpt-oss | ✅ | ✅ native | |
+| gemma3, qwen2.5vl, llava, codellama | ✅ | ❌ | Ollama rejects tool requests ("does not support tools"). Use Ask mode. |
+| LM Studio models without "tool_use" | ✅ | ⚠️ via text | LocalHost AI reads tool calls the model writes as text; results vary. |
+| Embedding models (bge-m3, nomic-embed-text, mxbai-embed-large) | ❌ | ❌ | Hidden from the model pickers. |
+
+**Context window:** Ollama allocates a model's context when it loads it (often 4096 tokens, set by `OLLAMA_CONTEXT_LENGTH` or the model's `num_ctx`), and silently drops anything beyond it. With `localhostAI.autoDetectContextLength` on (the default), LocalHost AI reads the loaded size and never sends more. To give models more room, start Ollama with, for example, `OLLAMA_CONTEXT_LENGTH=16384`.
+
 ---
 
 ## Settings
@@ -180,6 +198,10 @@ Placeholders: `${selection}`, `${file}`, `${fileName}`, `${language}`, `${input}
 - **No models found:** Run `ollama pull qwen2.5-coder:7b` (for Ollama) or download a model in LM Studio, then click **Refresh servers and models** in the model picker.
 - **Model not loaded (LM Studio):** LM Studio requires loading a model in the Local Server view before `/v1/chat/completions` accepts requests.
 - **Timeouts on consumer hardware:** Large files or long prompts can slow down 7B quantized models on CPU/low-VRAM GPUs. Lower `localhostAI.contextLength` (e.g., to `4096`) or raise `localhostAI.requestTimeoutMs`.
+- **"does not support tools":** the model has no tool calling, so Agent mode can't use it. Click **Use <model>** on the error card to switch to a tool-capable model and retry, or **Use Ask mode**.
+- **"does not support chat":** an embedding model was selected. Pick a chat model; embedding models are now hidden from the pickers.
+- **Answers ignore earlier context:** the model's loaded context window is smaller than the conversation. Start a new chat, or raise Ollama's context (`OLLAMA_CONTEXT_LENGTH`).
+- **Not enough memory:** the server could not load the model. Pick a smaller model or a lower quantization.
 - **Inspect logs:** Run **LocalHost AI: Show Output Log** to open the `LocalHost AI` output channel.
 
 ---

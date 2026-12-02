@@ -80,7 +80,8 @@ export class LocalLanguageModelProvider implements vscode.LanguageModelChatProvi
     }
     const settings = getSettings();
 
-    return discovery.getAllModels().map((model) => {
+    // Embedding models cannot chat, so they are not offered to Copilot Chat.
+    return modelInfo.chatModels().map((model) => {
       const detected = modelInfo.getDetectedContextLength(model.providerId, model.id);
       const params = resolveModelParameters(model.providerId, model.id, settings, detected);
       return {

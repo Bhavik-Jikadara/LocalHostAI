@@ -41,7 +41,8 @@ export interface UiMessage {
   mode?: ChatMode;
   /** Model that produced an assistant message. */
   model?: string;
-  error?: string;
+  /** Structured error card (older saved conversations store a plain string). */
+  error?: UiError | string;
   /** True while an assistant message is still streaming. */
   pending?: boolean;
 }
@@ -52,10 +53,59 @@ export interface ConversationSummary {
   updatedAt: number;
 }
 
+/** What the UI shows about a model's abilities. */
+export interface UiModelCaps {
+  /** native | text | none | unknown (see provider/capabilities.ts). */
+  tools: 'native' | 'text' | 'none' | 'unknown';
+  vision: boolean;
+  thinking: boolean;
+  loaded?: boolean;
+  parameterSize?: string;
+  quantization?: string;
+  contextLength?: number;
+}
+
 export interface ModelOption {
   key: string;
   label: string;
   group: string;
+  caps?: UiModelCaps;
+}
+
+export type UiErrorActionKind =
+  | 'retry'
+  | 'switchModelRetry'
+  | 'askMode'
+  | 'selectModel'
+  | 'checkServers'
+  | 'openSettings'
+  | 'showLog'
+  | 'newChat';
+
+export interface UiErrorAction {
+  label: string;
+  kind: UiErrorActionKind;
+  /** For switchModelRetry. */
+  modelKey?: string;
+  /** Settings search query for openSettings. */
+  query?: string;
+  primary?: boolean;
+}
+
+export interface UiError {
+  code: string;
+  title: string;
+  detail: string;
+  /** Optional tip shown under the detail. */
+  hint?: string;
+  actions: UiErrorAction[];
+}
+
+/** Shown above the composer when the active model cannot run the current mode. */
+export interface ModelNotice {
+  severity: 'warning' | 'info';
+  text: string;
+  actions: UiErrorAction[];
 }
 
 export interface SlashCommandInfo {
@@ -77,6 +127,11 @@ export interface ViewState {
   activeEditorLabel?: string;
   slashCommands: SlashCommandInfo[];
   isEditorTab: boolean;
+  /** Server state for the empty state: 'checking' before the first probe finishes. */
+  servers: 'checking' | 'online' | 'offline';
+  /** Embedding-only models hidden from the picker. */
+  hiddenModelCount: number;
+  modelNotice?: ModelNotice;
 }
 
 export type CodeActionType = 'copy' | 'insert' | 'apply' | 'newFile';
@@ -100,7 +155,10 @@ export type WebviewToExtension =
   | { type: 'retry' }
   | { type: 'refreshModels' }
   | { type: 'openSettings' }
-  | { type: 'openInEditor' };
+  | { type: 'openInEditor' }
+  | { type: 'errorAction'; action: UiErrorAction }
+  | { type: 'editMessage'; messageId: string }
+  | { type: 'exportChat' };
 
 export type ExtensionToWebview =
   | { type: 'state'; state: ViewState }

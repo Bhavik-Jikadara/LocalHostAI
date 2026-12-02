@@ -2,7 +2,7 @@
   "name": "localhost-ai",
   "displayName": "LocalHost AI",
   "description": "Use local models from Ollama, LM Studio, or any OpenAI-compatible server directly in VS Code. Everything stays on localhost, with no telemetry.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "LocalHostAI",
   "license": "MIT",
   "icon": "media/icon.png",

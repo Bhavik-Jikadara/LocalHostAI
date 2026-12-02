@@ -49,6 +49,30 @@ export async function handleExtensionError(err: unknown, logger: Logger): Promis
         await runAction(action, logger);
         return;
       }
+      case 'TOOLS_UNSUPPORTED':
+      case 'NOT_A_CHAT_MODEL': {
+        const action = await vscode.window.showWarningMessage(message, 'Select Model', 'Show Log');
+        await runAction(action, logger);
+        return;
+      }
+      case 'CONTEXT_OVERFLOW': {
+        const action = await vscode.window.showWarningMessage(
+          `${message} Reduce localhostAI.contextLength or start a new chat.`,
+          'Open Settings',
+          'Show Log'
+        );
+        await runAction(action, logger);
+        return;
+      }
+      case 'OUT_OF_MEMORY': {
+        const action = await vscode.window.showErrorMessage(
+          `${message} Try a smaller model or a lower quantization.`,
+          'Select Model',
+          'Show Log'
+        );
+        await runAction(action, logger);
+        return;
+      }
       case 'INVALID_URL': {
         const action = await vscode.window.showErrorMessage(message, 'Open Settings', 'Show Log');
         await runAction(action, logger);

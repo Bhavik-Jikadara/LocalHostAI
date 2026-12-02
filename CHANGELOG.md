@@ -5,6 +5,22 @@ All notable changes to **LocalHost AI** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-02
+
+### Added
+- **Model capability detection**: reads tool calling, vision, thinking, fill-in-the-middle, size, quantization, context window, and loaded state from Ollama (`/api/show`, `/api/tags`, `/api/ps`) and LM Studio (`/api/v0/models`), with name-based fallbacks for custom servers.
+- New chat **model picker**: searchable, grouped by server, with capability icons, model details, and loaded indicators. Models without tool support are dimmed in Agent mode.
+- **Agent-mode check before sending**: a notice above the input when the selected model can't use tools, with buttons to switch to the best installed tool-capable model or to Ask mode. Requests the model is known to reject are not sent.
+- **Error cards** with a title, the server's detail, a tip, and action buttons (switch model and retry, Ask mode, retry, check servers, open the relevant setting, new chat, show log).
+- New error types: tools not supported, not a chat model (embedding), context overflow, and out of memory.
+- **Edit and resend** a previous message, and **Export chat** as Markdown.
+- Empty state when no server is running, with setup steps and **Check again**.
+- Capabilities shown in the status-bar model picker.
+
+### Fixed
+- Embedding models (bge-m3, nomic-embed-text, ...) are no longer auto-selected or offered in model pickers, including VS Code's Chat model picker.
+- The prompt budget is capped to the context Ollama actually allocated for a loaded model, so long prompts are no longer silently truncated.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added

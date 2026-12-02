@@ -7,7 +7,15 @@ export type LocalHostAiErrorCode =
   | 'TIMEOUT'
   | 'ABORTED'
   | 'INVALID_URL'
-  | 'HTTP_ERROR';
+  | 'HTTP_ERROR'
+  /** The model cannot use tools (function calling), so Agent mode cannot run. */
+  | 'TOOLS_UNSUPPORTED'
+  /** The model is not a chat model (e.g. an embedding model). */
+  | 'NOT_A_CHAT_MODEL'
+  /** The prompt is larger than the model's context window. */
+  | 'CONTEXT_OVERFLOW'
+  /** The server could not load the model (not enough RAM / VRAM). */
+  | 'OUT_OF_MEMORY';
 
 export class LocalHostAiError extends Error {
   public readonly code: LocalHostAiErrorCode;
@@ -72,6 +80,37 @@ export function classifyHttpError(
 ): LocalHostAiError {
   const detail = extractServerErrorDetail(bodyText);
   const lower = detail.toLowerCase();
+  const modelName = context.modelId ? `'${context.modelId}'` : 'This model';
+  const opts = { providerId: context.providerId, endpointUrl: context.endpointUrl, statusCode };
+
+  if (/does not support tools|tools? (?:is|are) not supported|does not support (?:function|tool) call/i.test(detail)) {
+    return new LocalHostAiError(
+      'TOOLS_UNSUPPORTED',
+      `${modelName} on ${context.label} does not support tool calling, which Agent mode needs.`,
+      opts
+    );
+  }
+  if (/does not support (?:chat|completion|generate)|is not a (?:chat|text generation) model|embedding model/i.test(detail)) {
+    return new LocalHostAiError(
+      'NOT_A_CHAT_MODEL',
+      `${modelName} on ${context.label} is not a chat model (it may be an embedding model).`,
+      opts
+    );
+  }
+  if (/context (?:length|window|size)|n_ctx|too many tokens|maximum context|exceeds? the (?:available )?context|prompt is too long/i.test(detail)) {
+    return new LocalHostAiError(
+      'CONTEXT_OVERFLOW',
+      `The conversation is too long for ${modelName}'s context window on ${context.label}. ${detail}`.trim(),
+      opts
+    );
+  }
+  if (/requires more system memory|out of memory|insufficient memory|cudaMalloc|failed to allocate|not enough (?:memory|ram|vram)/i.test(detail)) {
+    return new LocalHostAiError(
+      'OUT_OF_MEMORY',
+      `${context.label} does not have enough memory to load ${modelName}. ${detail}`.trim(),
+      opts
+    );
+  }
 
   const looksLikeMissingModel =
     lower.includes('no models loaded') ||

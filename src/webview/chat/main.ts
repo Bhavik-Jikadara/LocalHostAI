@@ -2,6 +2,9 @@ import type {
   ChatMode,
   CodeActionType,
   ExtensionToWebview,
+  ModelOption,
+  UiError,
+  UiErrorAction,
   UiMessage,
   UiToolCall,
   ViewState,
@@ -32,9 +35,21 @@ const app = document.getElementById('app') as HTMLElement;
 app.innerHTML = `
   <header class="toolbar">
     <div class="model-picker">
-      <i class="codicon codicon-server-environment"></i>
-      <select id="model" title="Local model"></select>
-      <button class="icon-btn" id="refresh" title="Refresh servers and models"><i class="codicon codicon-refresh"></i></button>
+      <button id="modelButton" class="model-button" title="Choose a local model" aria-haspopup="listbox" aria-expanded="false">
+        <i class="codicon codicon-server-environment"></i>
+        <span id="modelLabel" class="model-label">No model</span>
+        <span id="modelBadges" class="model-badges"></span>
+        <i class="codicon codicon-chevron-down"></i>
+      </button>
+      <div id="modelMenu" class="model-menu" hidden>
+        <div class="model-search"><i class="codicon codicon-search"></i><input id="modelSearch" placeholder="Search models" aria-label="Search models" /></div>
+        <div id="modelList" class="model-list" role="listbox"></div>
+        <div class="model-menu-footer">
+          <span id="modelFooterNote" class="muted"></span>
+          <span class="spacer"></span>
+          <button class="link-btn" id="refresh" title="Re-scan Ollama, LM Studio, and custom servers"><i class="codicon codicon-refresh"></i> Refresh</button>
+        </div>
+      </div>
     </div>
     <div class="mode-toggle" role="radiogroup" aria-label="Mode">
       <button data-mode="ask" title="Ask: answers questions using your code as context"><i class="codicon codicon-comment"></i> Ask</button>
@@ -42,6 +57,7 @@ app.innerHTML = `
     </div>
     <span class="spacer"></span>
     <button class="icon-btn" id="history" title="Chat history"><i class="codicon codicon-history"></i></button>
+    <button class="icon-btn" id="exportChat" title="Export chat as Markdown"><i class="codicon codicon-markdown"></i></button>
     <button class="icon-btn" id="newChat" title="New chat"><i class="codicon codicon-add"></i></button>
     <button class="icon-btn" id="openInEditor" title="Open chat in editor tab"><i class="codicon codicon-link-external"></i></button>
     <button class="icon-btn" id="settings" title="Settings"><i class="codicon codicon-gear"></i></button>
@@ -50,6 +66,7 @@ app.innerHTML = `
   <main id="messages" class="messages" aria-live="polite"></main>
   <footer class="composer-area">
     <div id="slashMenu" class="slash-menu" hidden></div>
+    <div id="notice" class="notice" hidden></div>
     <div id="chips" class="chips"></div>
     <div class="composer">
       <textarea id="input" rows="1" placeholder="Ask about your code, or type / for commands"></textarea>
@@ -66,7 +83,12 @@ app.innerHTML = `
 `;
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
-const modelSelect = $<HTMLSelectElement>('model');
+const modelButton = $<HTMLButtonElement>('modelButton');
+const modelMenu = $<HTMLElement>('modelMenu');
+const modelList = $<HTMLElement>('modelList');
+const modelSearch = $<HTMLInputElement>('modelSearch');
+const noticeEl = $<HTMLElement>('notice');
+let modelIndex = 0;
 const messagesEl = $<HTMLElement>('messages');
 const input = $<HTMLTextAreaElement>('input');
 const chipsEl = $<HTMLElement>('chips');
@@ -92,7 +114,7 @@ function renderAll(): void {
   messagesEl.innerHTML = '';
   messageElements.clear();
   if (state.messages.length === 0) {
-    messagesEl.appendChild(renderWelcome());
+    messagesEl.appendChild(state.servers === 'online' ? renderWelcome() : renderNoServer());
   } else {
     for (const message of state.messages) {
       const el = renderMessage(message);
@@ -107,33 +129,15 @@ function renderToolbar(): void {
   if (!state) {
     return;
   }
-  modelSelect.innerHTML = '';
-  if (state.models.length === 0) {
-    const opt = document.createElement('option');
-    opt.textContent = 'No local models found';
-    opt.value = '';
-    modelSelect.appendChild(opt);
-    modelSelect.disabled = true;
-  } else {
-    modelSelect.disabled = false;
-    const groups = new Map<string, HTMLOptGroupElement>();
-    for (const model of state.models) {
-      let group = groups.get(model.group);
-      if (!group) {
-        group = document.createElement('optgroup');
-        group.label = model.group;
-        groups.set(model.group, group);
-        modelSelect.appendChild(group);
-      }
-      const opt = document.createElement('option');
-      opt.value = model.key;
-      opt.textContent = model.label;
-      group.appendChild(opt);
-    }
-    if (state.activeModelKey) {
-      modelSelect.value = state.activeModelKey;
-    }
+  const active = state.models.find((m) => m.key === state?.activeModelKey);
+  $('modelLabel').textContent = active ? active.label : state.models.length ? 'Choose a model' : 'No local models';
+  $('modelBadges').innerHTML = active ? capIcons(active, false) : '';
+  modelButton.title = active ? `${active.label} (${active.group}): ${capsSummary(active)}` : 'Choose a local model';
+  $('exportChat').hidden = state.messages.length === 0;
+  if (!modelMenu.hidden) {
+    renderModelList();
   }
+  renderNotice();
   document.querySelectorAll<HTMLButtonElement>('.mode-toggle button').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === state?.mode);
     btn.setAttribute('aria-checked', String(btn.dataset.mode === state?.mode));
@@ -143,6 +147,221 @@ function renderToolbar(): void {
     state.mode === 'agent'
       ? 'Describe a task for the agent…'
       : 'Ask about your code, or type / for commands';
+}
+
+function formatTokens(n: number): string {
+  return n >= 1024 ? `${Math.round(n / 1024)}K` : String(n);
+}
+
+const TOOL_TITLES: Record<string, string> = {
+  native: 'Tool calling: supported (works in Agent mode)',
+  text: 'Tool calling: via text (Agent mode may work)',
+  none: 'Tool calling: not supported (Ask mode only)',
+  unknown: 'Tool calling: unknown',
+};
+
+/** Small capability icons: tools, vision, thinking. */
+function capIcons(model: ModelOption, includeMissing: boolean): string {
+  const caps = model.caps;
+  if (!caps) {
+    return '';
+  }
+  const icons: string[] = [];
+  if (caps.tools === 'native' || caps.tools === 'text') {
+    icons.push(`<i class="codicon codicon-tools cap ${caps.tools}" title="${TOOL_TITLES[caps.tools]}"></i>`);
+  } else if (includeMissing && caps.tools === 'none') {
+    icons.push(`<i class="codicon codicon-tools cap none" title="${TOOL_TITLES.none}"></i>`);
+  }
+  if (caps.vision) {
+    icons.push('<i class="codicon codicon-eye cap" title="Vision: understands images"></i>');
+  }
+  if (caps.thinking) {
+    icons.push('<i class="codicon codicon-lightbulb cap" title="Thinking: reasons before answering"></i>');
+  }
+  return icons.join('');
+}
+
+function capsSummary(model: ModelOption): string {
+  const caps = model.caps;
+  if (!caps) {
+    return '';
+  }
+  const parts = [TOOL_TITLES[caps.tools]];
+  if (caps.vision) parts.push('vision');
+  if (caps.thinking) parts.push('thinking');
+  if (caps.contextLength) parts.push(`${formatTokens(caps.contextLength)} context`);
+  if (caps.loaded) parts.push('loaded in memory');
+  return parts.join(' · ');
+}
+
+function filteredModels(): ModelOption[] {
+  const query = modelSearch.value.trim().toLowerCase();
+  return (state?.models ?? []).filter((m) => !query || m.label.toLowerCase().includes(query) || m.group.toLowerCase().includes(query));
+}
+
+function renderModelList(): void {
+  if (!state) {
+    return;
+  }
+  const models = filteredModels();
+  modelIndex = Math.max(0, Math.min(modelIndex, models.length - 1));
+  modelList.innerHTML = '';
+  if (models.length === 0) {
+    modelList.innerHTML = `<div class="model-empty">${
+      state.models.length === 0 ? 'No chat models found. Start Ollama or LM Studio, then refresh.' : 'No models match.'
+    }</div>`;
+  }
+  let group = '';
+  models.forEach((model, i) => {
+    if (model.group !== group) {
+      group = model.group;
+      const header = document.createElement('div');
+      header.className = 'model-group';
+      header.textContent = group;
+      modelList.appendChild(header);
+    }
+    const caps = model.caps;
+    const agentBlocked = state?.mode === 'agent' && caps?.tools === 'none';
+    const meta = [caps?.parameterSize, caps?.quantization, caps?.contextLength ? `${formatTokens(caps.contextLength)} ctx` : undefined]
+      .filter(Boolean)
+      .join(' · ');
+    const row = document.createElement('div');
+    row.className = `model-row${model.key === state?.activeModelKey ? ' active' : ''}${i === modelIndex ? ' focused' : ''}${agentBlocked ? ' blocked' : ''}`;
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(model.key === state?.activeModelKey));
+    row.title = capsSummary(model) + (agentBlocked ? '\nCannot run Agent mode.' : '');
+    row.innerHTML =
+      `<i class="codicon ${model.key === state?.activeModelKey ? 'codicon-check' : 'codicon-blank'}"></i>` +
+      `<span class="model-name">${escapeHtml(model.label)}</span>` +
+      (caps?.loaded ? '<span class="loaded-dot" title="Loaded in memory: answers start quickly"></span>' : '') +
+      `<span class="model-caps">${capIcons(model, true)}</span>` +
+      `<span class="model-meta">${escapeHtml(meta)}</span>`;
+    row.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      chooseModel(model.key);
+    });
+    modelList.appendChild(row);
+  });
+  const note: string[] = [];
+  if (state.hiddenModelCount > 0) {
+    note.push(`${state.hiddenModelCount} embedding model${state.hiddenModelCount === 1 ? '' : 's'} hidden`);
+  }
+  if (state.mode === 'agent') {
+    note.push('dimmed = no tool support');
+  }
+  $('modelFooterNote').textContent = note.join(' · ');
+  modelList.querySelector('.model-row.focused')?.scrollIntoView({ block: 'nearest' });
+}
+
+function openModelMenu(): void {
+  modelMenu.hidden = false;
+  modelButton.setAttribute('aria-expanded', 'true');
+  modelSearch.value = '';
+  const models = filteredModels();
+  modelIndex = Math.max(0, models.findIndex((m) => m.key === state?.activeModelKey));
+  renderModelList();
+  modelSearch.focus();
+}
+
+function closeModelMenu(): void {
+  modelMenu.hidden = true;
+  modelButton.setAttribute('aria-expanded', 'false');
+}
+
+function chooseModel(key: string): void {
+  closeModelMenu();
+  if (key !== state?.activeModelKey) {
+    send({ type: 'selectModel', key });
+  }
+  input.focus();
+}
+
+function actionButtons(actions: readonly UiErrorAction[]): HTMLElement {
+  const bar = document.createElement('div');
+  bar.className = 'action-bar';
+  for (const action of actions) {
+    const b = document.createElement('button');
+    b.className = action.primary ? 'primary' : 'secondary';
+    b.textContent = action.label;
+    b.addEventListener('click', () => {
+      if (action.kind === 'selectModel') {
+        openModelMenu();
+        return;
+      }
+      send({ type: 'errorAction', action });
+    });
+    bar.appendChild(b);
+  }
+  return bar;
+}
+
+function renderNotice(): void {
+  const notice = state?.modelNotice;
+  noticeEl.innerHTML = '';
+  noticeEl.hidden = !notice;
+  if (!notice) {
+    return;
+  }
+  noticeEl.className = `notice ${notice.severity}`;
+  const text = document.createElement('div');
+  text.className = 'notice-text';
+  text.innerHTML = `<i class="codicon ${notice.severity === 'warning' ? 'codicon-warning' : 'codicon-info'}"></i><span>${escapeHtml(notice.text)}</span>`;
+  noticeEl.appendChild(text);
+  if (notice.actions.length > 0) {
+    noticeEl.appendChild(actionButtons(notice.actions));
+  }
+}
+
+function toUiError(error: UiError | string): UiError {
+  return typeof error === 'string'
+    ? { code: 'LEGACY', title: 'Request failed', detail: error, actions: [{ label: 'Retry', kind: 'retry' }] }
+    : error;
+}
+
+function renderErrorCard(raw: UiError | string, interactive: boolean): HTMLElement {
+  const error = toUiError(raw);
+  const card = document.createElement('div');
+  card.className = 'error-card';
+  card.innerHTML =
+    `<div class="error-title"><i class="codicon codicon-error"></i><span>${escapeHtml(error.title)}</span></div>` +
+    `<div class="error-detail">${escapeHtml(error.detail).replace(/\n/g, '<br>')}</div>` +
+    (error.hint ? `<div class="error-hint">${renderInlineCode(error.hint)}</div>` : '');
+  if (interactive && error.actions.length > 0) {
+    card.appendChild(actionButtons(error.actions));
+  }
+  return card;
+}
+
+/** Escapes text and turns `code` spans into <code>. */
+function renderInlineCode(text: string): string {
+  return escapeHtml(text).replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+
+function renderNoServer(): HTMLElement {
+  const el = document.createElement('div');
+  el.className = 'welcome';
+  const checking = state?.servers === 'checking';
+  el.innerHTML = `
+    <div class="welcome-icon"><i class="codicon ${checking ? 'codicon-loading codicon-modifier-spin' : 'codicon-debug-disconnect'}"></i></div>
+    <h2>${checking ? 'Looking for local models…' : 'No local model server found'}</h2>
+    ${
+      checking
+        ? '<p class="muted">Checking Ollama, LM Studio, and your custom server.</p>'
+        : `<p>Start one of these, then check again:</p>
+    <div class="setup-list">
+      <div><b>Ollama</b> <code>ollama serve</code> then <code>ollama pull qwen2.5-coder:7b</code></div>
+      <div><b>LM Studio</b> load a model and start the local server (Developer tab)</div>
+    </div>`
+    }`;
+  if (!checking) {
+    el.appendChild(
+      actionButtons([
+        { label: 'Check again', kind: 'checkServers', primary: true },
+        { label: 'Server settings', kind: 'openSettings', query: 'localhostAI url' },
+      ])
+    );
+  }
+  return el;
 }
 
 function renderChips(): void {
@@ -264,10 +483,13 @@ function renderMessage(message: UiMessage): HTMLElement {
 function fillMessage(el: HTMLElement, message: UiMessage): void {
   el.innerHTML = '';
   if (message.role === 'user') {
+    const row = document.createElement('div');
+    row.className = 'user-row';
     const bubble = document.createElement('div');
     bubble.className = 'bubble';
     bubble.textContent = message.parts.map((p) => (p.kind === 'text' ? p.text : '')).join('');
-    el.appendChild(bubble);
+    row.appendChild(bubble);
+    el.appendChild(row);
     if (message.chips && message.chips.length > 0) {
       const chips = document.createElement('div');
       chips.className = 'msg-chips';
@@ -280,6 +502,14 @@ function fillMessage(el: HTMLElement, message: UiMessage): void {
         )
         .join('');
       el.appendChild(chips);
+    }
+    if (!state?.busy) {
+      const edit = document.createElement('button');
+      edit.className = 'icon-btn edit-btn';
+      edit.title = 'Edit and resend (removes this message and everything after it)';
+      edit.innerHTML = '<i class="codicon codicon-edit"></i>';
+      edit.addEventListener('click', () => send({ type: 'editMessage', messageId: message.id }));
+      row.insertBefore(edit, bubble);
     }
     return;
   }
@@ -310,10 +540,7 @@ function fillMessage(el: HTMLElement, message: UiMessage): void {
   }
 
   if (message.error) {
-    const err = document.createElement('div');
-    err.className = 'error-box';
-    err.innerHTML = `<i class="codicon codicon-error"></i><div>${escapeHtml(message.error).replace(/\n/g, '<br>')}</div>`;
-    el.appendChild(err);
+    el.appendChild(renderErrorCard(message.error, isLastAssistant(message)));
   }
 
   if (!message.pending && isLastAssistant(message)) {
@@ -605,9 +832,34 @@ $('openInEditor').addEventListener('click', () => send({ type: 'openInEditor' })
 $('history').addEventListener('click', () => {
   historyPanel.hidden = !historyPanel.hidden;
 });
-modelSelect.addEventListener('change', () => {
-  if (modelSelect.value) {
-    send({ type: 'selectModel', key: modelSelect.value });
+$('exportChat').addEventListener('click', () => send({ type: 'exportChat' }));
+modelButton.addEventListener('click', () => (modelMenu.hidden ? openModelMenu() : closeModelMenu()));
+modelSearch.addEventListener('input', () => {
+  modelIndex = 0;
+  renderModelList();
+});
+modelSearch.addEventListener('keydown', (e) => {
+  const models = filteredModels();
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (models.length > 0) {
+      modelIndex = (modelIndex + (e.key === 'ArrowDown' ? 1 : models.length - 1)) % models.length;
+      renderModelList();
+    }
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    if (models[modelIndex]) {
+      chooseModel(models[modelIndex].key);
+    }
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    closeModelMenu();
+    modelButton.focus();
+  }
+});
+document.addEventListener('mousedown', (e) => {
+  if (!modelMenu.hidden && !(e.target as HTMLElement).closest('.model-picker')) {
+    closeModelMenu();
   }
 });
 document.querySelectorAll<HTMLButtonElement>('.mode-toggle button').forEach((btn) => {
@@ -657,6 +909,7 @@ window.addEventListener('message', (event: MessageEvent<ExtensionToWebview>) => 
         state.busy = msg.busy;
       }
       renderBusy();
+      document.querySelectorAll<HTMLElement>('.msg.user .edit-btn').forEach((b) => (b.hidden = msg.busy));
       if (!msg.busy) {
         input.focus();
       }
