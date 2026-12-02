@@ -1,15 +1,14 @@
 import * as vscode from 'vscode';
-import type { ModelRegistry } from '../services/modelRegistry';
+import type { ExtensionServices } from '../services/llmSession';
 import type { ServerDiscoveryService } from '../services/serverDiscovery';
 import type { Logger } from '../utils/logger';
-import { runSelectionCodeAction } from './codeActions';
+import { runEditAction, runExplain, runGenerateTests } from './codeActions';
+import { runGenerateCommitMessage } from './commitMessage';
+import { runCustomPromptCommand } from './customPrompts';
 import { showModelPicker } from './selectModel';
 
-export function registerAllCommands(
-  discovery: ServerDiscoveryService,
-  registry: ModelRegistry,
-  logger: Logger
-): vscode.Disposable[] {
+export function registerAllCommands(services: ExtensionServices): vscode.Disposable[] {
+  const { discovery, registry, logger, apiKeys } = services;
   return [
     vscode.commands.registerCommand('localhostAI.selectModel', () =>
       showModelPicker(discovery, registry)
@@ -17,15 +16,27 @@ export function registerAllCommands(
     vscode.commands.registerCommand('localhostAI.checkServers', () =>
       checkServersCommand(discovery, logger)
     ),
-    vscode.commands.registerCommand('localhostAI.explainSelection', () =>
-      runSelectionCodeAction('explain', discovery, registry, logger)
-    ),
+    vscode.commands.registerCommand('localhostAI.explainSelection', () => runExplain(services)),
     vscode.commands.registerCommand('localhostAI.refactorSelection', () =>
-      runSelectionCodeAction('refactor', discovery, registry, logger)
+      runEditAction(services, 'refactor')
     ),
     vscode.commands.registerCommand('localhostAI.addDocstring', () =>
-      runSelectionCodeAction('docstring', discovery, registry, logger)
+      runEditAction(services, 'docstring')
     ),
+    vscode.commands.registerCommand('localhostAI.fixProblems', (uri?: unknown, range?: unknown) =>
+      runEditAction(
+        services,
+        'fix',
+        uri instanceof vscode.Uri && range instanceof vscode.Range ? { uri, range } : undefined
+      )
+    ),
+    vscode.commands.registerCommand('localhostAI.generateTests', () => runGenerateTests(services)),
+    vscode.commands.registerCommand('localhostAI.generateCommitMessage', (scm?: { rootUri?: vscode.Uri }) =>
+      runGenerateCommitMessage(services, scm)
+    ),
+    vscode.commands.registerCommand('localhostAI.runCustomPrompt', () => runCustomPromptCommand(services)),
+    vscode.commands.registerCommand('localhostAI.setCustomServerApiKey', () => apiKeys.promptAndStore()),
+    vscode.commands.registerCommand('localhostAI.clearCustomServerApiKey', () => apiKeys.clear()),
     vscode.commands.registerCommand('localhostAI.toggleInlineCompletions', toggleInlineCompletions),
     vscode.commands.registerCommand('localhostAI.showOutput', () => logger.show()),
   ];

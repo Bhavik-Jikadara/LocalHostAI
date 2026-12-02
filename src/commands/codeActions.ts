@@ -1,197 +1,304 @@
 import * as vscode from 'vscode';
-import { getSettings, resolveModelParameters } from '../config/settings';
-import { collectEditorContext } from '../context/contextBuilder';
+import {
+  collectEditorContext,
+  expandToFullLines,
+  getDiagnosticSummaries,
+} from '../context/contextBuilder';
 import { assemblePromptMessages } from '../context/tokenBudget';
+import { applyEditWithPreview } from '../edits/editPreview';
+import { StreamingDocument } from '../edits/streamingDocument';
+import {
+  buildEditPrompt,
+  buildExplainPrompt,
+  buildTestsPrompt,
+  type EditActionKind,
+} from '../prompts/prompts';
 import { LocalHostAiError } from '../provider/errors';
-import { OpenAiCompatibleClient } from '../provider/openAiCompatibleClient';
-import type { ModelRegistry } from '../services/modelRegistry';
-import type { ServerDiscoveryService } from '../services/serverDiscovery';
+import {
+  generate,
+  resolveActiveModel,
+  withCancellableProgress,
+  type ExtensionServices,
+  type ResolvedModel,
+} from '../services/llmSession';
 import { handleExtensionError } from '../ui/errorHandler';
-import type { Logger } from '../utils/logger';
+import { extractCodeFromResponse } from '../utils/text';
+import { detectTestFramework } from './testFramework';
 
-export type CodeActionKind = 'explain' | 'refactor' | 'docstring';
+export type CodeActionKind = 'explain' | EditActionKind;
 
-/**
- * Executes Explain, Refactor, or Add Docstring on the active editor's selection.
- */
-export async function runSelectionCodeAction(
-  kind: CodeActionKind,
-  discovery: ServerDiscoveryService,
-  registry: ModelRegistry,
-  logger: Logger
-): Promise<void> {
+const EDIT_TITLES: Record<EditActionKind, string> = {
+  refactor: 'Refactor',
+  docstring: 'Add docstring',
+  fix: 'Fix problems',
+};
+
+/** Largest enclosing function/method (in lines) that a Fix may rewrite as a whole. */
+const MAX_FIX_SYMBOL_LINES = 120;
+
+function requireEditor(): vscode.TextEditor | undefined {
   const editor = vscode.window.activeTextEditor;
   if (!editor) {
     vscode.window.showInformationMessage('Open a file in the editor first.');
-    return;
   }
+  return editor;
+}
 
-  if (editor.selection.isEmpty) {
-    vscode.window.showInformationMessage('Select some code first to run this LocalHost AI action.');
-    return;
-  }
-
-  let active = registry.getActiveModel();
-  let endpoint = registry.resolveActiveEndpoint();
-
-  if (!active || !endpoint) {
-    await discovery.refreshServers();
-    active = registry.getActiveModel();
-    endpoint = registry.resolveActiveEndpoint();
-  }
-
-  if (!active || !endpoint) {
-    const choice = await vscode.window.showWarningMessage(
-      'No local LLM is active. Start Ollama or LM Studio and select a model.',
-      'Select Model',
-      'Check Servers'
-    );
-    if (choice === 'Select Model') {
-      await vscode.commands.executeCommand('localhostAI.selectModel');
-    } else if (choice === 'Check Servers') {
-      await vscode.commands.executeCommand('localhostAI.checkServers');
-    }
-    return;
-  }
-
-  const resolvedModel = active;
-  const resolvedEndpoint = endpoint;
-
-  const selection = editor.selection;
-  const selectedCode = editor.document.getText(selection);
-  const languageId = editor.document.languageId;
-  const documentVersion = editor.document.version;
-
-  const settings = getSettings();
-  const modelParams = resolveModelParameters(resolvedModel.providerId, resolvedModel.modelId, settings);
-  const editorContext = collectEditorContext({ includeOpenFiles: false });
-
-  const userPrompt = buildActionPrompt(kind, languageId, selectedCode);
-  const messages = assemblePromptMessages({
-    systemPrompt: modelParams.systemPrompt,
+function buildMessages(resolved: ResolvedModel, userPrompt: string, includeOpenFiles = false) {
+  const editorContext = collectEditorContext({ includeOpenFiles });
+  return assemblePromptMessages({
+    systemPrompt: resolved.params.systemPrompt,
     userPrompt,
     history: [],
     contextSnippets: editorContext.snippets,
-    contextLength: modelParams.contextLength,
-    maxResponseTokens: modelParams.maxResponseTokens,
+    contextLength: resolved.params.contextLength,
+    maxResponseTokens: resolved.params.maxResponseTokens,
   });
-
-  const titleMap: Record<CodeActionKind, string> = {
-    explain: 'Explaining selection',
-    refactor: 'Refactoring selection',
-    docstring: 'Generating docstring',
-  };
-
-  try {
-    const outputText = await vscode.window.withProgress(
-      {
-        location: vscode.ProgressLocation.Notification,
-        title: `LocalHost AI: ${titleMap[kind]} (${resolvedModel.modelId})...`,
-        cancellable: true,
-      },
-      async (_progress, token) => {
-        const controller = new AbortController();
-        const sub = token.onCancellationRequested(() => controller.abort());
-        const client = new OpenAiCompatibleClient(resolvedEndpoint, logger);
-
-        try {
-          return await client.streamChatCompletions(
-            {
-              model: resolvedModel.modelId,
-              messages,
-              temperature: kind === 'explain' ? modelParams.temperature : Math.min(modelParams.temperature, 0.2),
-              maxTokens: modelParams.maxResponseTokens,
-              signal: controller.signal,
-              timeoutMs: settings.requestTimeoutMs,
-            },
-            {
-              onToken: () => undefined,
-            }
-          );
-        } finally {
-          sub.dispose();
-        }
-      }
-    );
-
-    if (!outputText.trim()) {
-      throw new LocalHostAiError('HTTP_ERROR', 'The local model returned an empty response.');
-    }
-
-    if (kind === 'explain') {
-      const header = `# LocalHost AI — Explanation (${resolvedModel.modelId})\n\n`;
-      const doc = await vscode.workspace.openTextDocument({
-        content: header + outputText.trim() + '\n',
-        language: 'markdown',
-      });
-      await vscode.window.showTextDocument(doc, {
-        viewColumn: vscode.ViewColumn.Beside,
-        preview: true,
-        preserveFocus: true,
-      });
-      return;
-    }
-
-    const replacement = stripMarkdownCodeFences(outputText);
-    if (!replacement) {
-      throw new LocalHostAiError('HTTP_ERROR', 'Could not extract code from model response.');
-    }
-
-    if (editor.document.version !== documentVersion) {
-      const applyAnyway = await vscode.window.showWarningMessage(
-        'The file changed while LocalHost AI was generating. Apply replacement anyway?',
-        'Apply',
-        'Cancel'
-      );
-      if (applyAnyway !== 'Apply') {
-        return;
-      }
-    }
-
-    const applied = await editor.edit((editBuilder) => {
-      editBuilder.replace(selection, replacement);
-    });
-
-    if (!applied) {
-      vscode.window.showWarningMessage('Could not apply the generated edit to the document.');
-    }
-  } catch (err) {
-    await handleExtensionError(err, logger);
-  }
 }
 
-function buildActionPrompt(kind: CodeActionKind, languageId: string, selectedCode: string): string {
-  switch (kind) {
-    case 'explain':
-      return (
-        `Explain the following ${languageId} code clearly and concisely. ` +
-        `Cover purpose, key logic, and notable edge cases.\n\n` +
-        `\`\`\`${languageId}\n${selectedCode}\n\`\`\``
-      );
-    case 'refactor':
-      return (
-        `Refactor the following ${languageId} code for clarity, maintainability, and correctness while preserving behavior. ` +
-        `Return ONLY the refactored ${languageId} code with no surrounding explanation.\n\n` +
-        `\`\`\`${languageId}\n${selectedCode}\n\`\`\``
-      );
-    case 'docstring':
-      return (
-        `Add an idiomatic docstring / documentation comment to the following ${languageId} code. ` +
-        `Return ONLY the resulting ${languageId} code (documentation comment plus original code unchanged), with no surrounding explanation.\n\n` +
-        `\`\`\`${languageId}\n${selectedCode}\n\`\`\``
-      );
+/**
+ * Explains the selection (or the whole file) by streaming Markdown into a document beside the editor.
+ */
+export async function runExplain(services: ExtensionServices): Promise<void> {
+  const editor = requireEditor();
+  if (!editor) {
+    return;
+  }
+  const resolved = await resolveActiveModel(services, { interactive: true });
+  if (!resolved) {
+    return;
+  }
+
+  const doc = editor.document;
+  const code = editor.selection.isEmpty ? doc.getText() : doc.getText(editor.selection);
+  if (!code.trim()) {
+    vscode.window.showInformationMessage('There is no code to explain.');
+    return;
+  }
+  const messages = buildMessages(resolved, buildExplainPrompt(doc.languageId, code));
+
+  try {
+    const output = await StreamingDocument.open({
+      language: 'markdown',
+      initialContent: `# LocalHost AI — Explanation (${resolved.model.modelId})\n\n`,
+    });
+    await withCancellableProgress(
+      `LocalHost AI: Explaining (${resolved.model.modelId})...`,
+      async (signal) => {
+        try {
+          await generate(resolved, services.logger, {
+            messages,
+            signal,
+            onToken: (token) => output.append(token),
+          });
+          await output.finish('\n');
+        } catch (err) {
+          const stopped = err instanceof LocalHostAiError && err.code === 'ABORTED';
+          await output.finish(stopped ? '\n\n_Generation stopped._\n' : '\n');
+          throw err;
+        }
+      },
+      vscode.ProgressLocation.Window
+    );
+  } catch (err) {
+    await handleExtensionError(err, services.logger);
   }
 }
 
 /**
- * Strips leading/trailing Markdown code fences often emitted by 7B-class models
- * even when asked for raw code.
+ * Runs Refactor, Add Docstring, or Fix on a range and applies the result (with diff preview).
+ * Without `target`, uses the active selection (Fix falls back to the problems at the cursor).
  */
-export function stripMarkdownCodeFences(raw: string): string {
-  const trimmed = raw.trim();
-  const fenceMatch = trimmed.match(/^```[\w-]*\r?\n([\s\S]*?)\r?\n?```$/);
-  if (fenceMatch) {
-    return fenceMatch[1];
+export async function runEditAction(
+  services: ExtensionServices,
+  kind: EditActionKind,
+  target?: { uri: vscode.Uri; range: vscode.Range }
+): Promise<void> {
+  let document: vscode.TextDocument;
+  let range: vscode.Range;
+
+  if (target) {
+    document = await vscode.workspace.openTextDocument(target.uri);
+    range = target.range;
+  } else {
+    const editor = requireEditor();
+    if (!editor) {
+      return;
+    }
+    document = editor.document;
+    if (!editor.selection.isEmpty) {
+      range = editor.selection;
+    } else if (kind === 'fix') {
+      const atCursor = vscode.languages
+        .getDiagnostics(document.uri)
+        .filter(
+          (d) =>
+            d.severity <= vscode.DiagnosticSeverity.Warning &&
+            d.range.start.line <= editor.selection.active.line &&
+            d.range.end.line >= editor.selection.active.line
+        );
+      if (atCursor.length === 0) {
+        vscode.window.showInformationMessage(
+          'No problems at the cursor. Select code to fix, or place the cursor on an error.'
+        );
+        return;
+      }
+      range = atCursor.map((d) => d.range).reduce((a, b) => a.union(b));
+    } else {
+      vscode.window.showInformationMessage('Select some code first to run this LocalHost AI action.');
+      return;
+    }
   }
-  return trimmed;
+
+  if (document.uri.scheme !== 'file' && document.uri.scheme !== 'untitled') {
+    vscode.window.showInformationMessage('LocalHost AI can only edit files on disk or untitled files.');
+    return;
+  }
+
+  if (kind === 'fix') {
+    range = await widenFixRange(document, range);
+  }
+
+  const resolved = await resolveActiveModel(services, { interactive: true });
+  if (!resolved) {
+    return;
+  }
+
+  const code = document.getText(range);
+  const diagnostics = kind === 'fix' ? getDiagnosticSummaries(document, range) : [];
+  const messages = buildMessages(resolved, buildEditPrompt(kind, document.languageId, code, diagnostics));
+  const documentVersion = document.version;
+  const title = EDIT_TITLES[kind];
+
+  try {
+    const output = await withCancellableProgress(
+      `LocalHost AI: ${title} (${resolved.model.modelId})...`,
+      (signal) =>
+        generate(resolved, services.logger, {
+          messages,
+          signal,
+          temperature: Math.min(resolved.params.temperature, 0.2),
+        })
+    );
+
+    const replacement = extractCodeFromResponse(output);
+    if (!replacement.trim()) {
+      throw new LocalHostAiError('HTTP_ERROR', 'The local model returned an empty response.');
+    }
+
+    await applyEditWithPreview({
+      document,
+      range,
+      newText: preserveTrailingNewline(code, replacement),
+      documentVersion,
+      title,
+      preview: resolved.settings.previewEdits,
+    });
+  } catch (err) {
+    await handleExtensionError(err, services.logger);
+  }
+}
+
+/**
+ * Generates unit tests for the selection (or whole file) into a new untitled editor.
+ */
+export async function runGenerateTests(services: ExtensionServices): Promise<void> {
+  const editor = requireEditor();
+  if (!editor) {
+    return;
+  }
+  const resolved = await resolveActiveModel(services, { interactive: true });
+  if (!resolved) {
+    return;
+  }
+
+  const doc = editor.document;
+  const code = editor.selection.isEmpty ? doc.getText() : doc.getText(editor.selection);
+  if (!code.trim()) {
+    vscode.window.showInformationMessage('There is no code to test.');
+    return;
+  }
+
+  const framework = await detectTestFramework(doc);
+  const fileName = vscode.workspace.asRelativePath(doc.uri, false);
+  const prompt = buildTestsPrompt(doc.languageId, fileName, code, framework);
+  // Tests need the whole budget for output; skip open-file context.
+  const messages = buildMessages(resolved, prompt, false);
+
+  try {
+    const output = await withCancellableProgress(
+      `LocalHost AI: Generating tests (${resolved.model.modelId})...`,
+      (signal) => generate(resolved, services.logger, { messages, signal })
+    );
+    const testCode = extractCodeFromResponse(output);
+    if (!testCode.trim()) {
+      throw new LocalHostAiError('HTTP_ERROR', 'The local model returned an empty response.');
+    }
+    const testDoc = await vscode.workspace.openTextDocument({ language: doc.languageId, content: testCode });
+    await vscode.window.showTextDocument(testDoc, { viewColumn: vscode.ViewColumn.Beside, preview: false });
+  } catch (err) {
+    await handleExtensionError(err, services.logger);
+  }
+}
+
+/**
+ * Expands a diagnostic range to whole lines, or to the smallest enclosing function/method
+ * when one exists and is small enough, so the model has room to make a real fix.
+ */
+async function widenFixRange(document: vscode.TextDocument, range: vscode.Range): Promise<vscode.Range> {
+  const lineRange = expandToFullLines(document, range);
+  try {
+    const symbols = await vscode.commands.executeCommand<vscode.DocumentSymbol[] | undefined>(
+      'vscode.executeDocumentSymbolProvider',
+      document.uri
+    );
+    const enclosing = findSmallestEnclosingCallable(symbols ?? [], lineRange);
+    if (enclosing && enclosing.end.line - enclosing.start.line < MAX_FIX_SYMBOL_LINES) {
+      return expandToFullLines(document, enclosing);
+    }
+  } catch {
+    // Symbol providers are optional; fall back to whole lines.
+  }
+  return lineRange;
+}
+
+const CALLABLE_KINDS = new Set([
+  vscode.SymbolKind.Function,
+  vscode.SymbolKind.Method,
+  vscode.SymbolKind.Constructor,
+]);
+
+function findSmallestEnclosingCallable(
+  symbols: readonly vscode.DocumentSymbol[],
+  range: vscode.Range
+): vscode.Range | undefined {
+  let best: vscode.Range | undefined;
+  const visit = (list: readonly vscode.DocumentSymbol[]): void => {
+    for (const symbol of list) {
+      if (!symbol.range || !symbol.range.contains(range)) {
+        continue;
+      }
+      if (CALLABLE_KINDS.has(symbol.kind)) {
+        if (!best || best.contains(symbol.range)) {
+          best = symbol.range;
+        }
+      }
+      visit(symbol.children ?? []);
+    }
+  };
+  visit(symbols);
+  return best;
+}
+
+/** Keeps the original snippet's trailing newline so replacements don't merge lines. */
+function preserveTrailingNewline(original: string, replacement: string): string {
+  const originalEndsWithNewline = /\r?\n$/.test(original);
+  const replacementEndsWithNewline = /\r?\n$/.test(replacement);
+  if (originalEndsWithNewline && !replacementEndsWithNewline) {
+    return replacement + (original.endsWith('\r\n') ? '\r\n' : '\n');
+  }
+  if (!originalEndsWithNewline && replacementEndsWithNewline) {
+    return replacement.replace(/\r?\n$/, '');
+  }
+  return replacement;
 }

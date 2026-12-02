@@ -15,6 +15,15 @@ export interface EffectiveModelParams {
   systemPrompt: string;
 }
 
+export type CustomPromptMode = 'markdown' | 'replace' | 'newFile';
+
+export interface CustomPrompt {
+  name: string;
+  description?: string;
+  prompt: string;
+  mode: CustomPromptMode;
+}
+
 export interface InlineCompletionSettings {
   enabled: boolean;
   debounceMs: number;
@@ -35,6 +44,10 @@ export interface ExtensionSettings {
   discoveryTimeoutMs: number;
   requestTimeoutMs: number;
   inlineCompletions: InlineCompletionSettings;
+  previewEdits: boolean;
+  autoDetectContextLength: boolean;
+  languageModelProviderEnabled: boolean;
+  customPrompts: CustomPrompt[];
 }
 
 const DEFAULT_SYSTEM_PROMPT =
@@ -61,7 +74,51 @@ export function getSettings(): ExtensionSettings {
       debounceMs: clampInt(cfg.get<number>('inlineCompletions.debounceMs', 400), 100, 3000),
       maxTokens: clampInt(cfg.get<number>('inlineCompletions.maxTokens', 128), 16, 512),
     },
+    previewEdits: cfg.get<boolean>('previewEdits', true),
+    autoDetectContextLength: cfg.get<boolean>('autoDetectContextLength', true),
+    languageModelProviderEnabled: cfg.get<boolean>('languageModelProvider.enabled', true),
+    customPrompts: sanitizeCustomPrompts(cfg.get<unknown>('customPrompts', [])),
   };
+}
+
+/**
+ * Drops malformed custom prompt entries so a typo in settings.json never breaks the picker.
+ */
+export function sanitizeCustomPrompts(raw: unknown): CustomPrompt[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const prompts: CustomPrompt[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') {
+      continue;
+    }
+    const e = entry as Record<string, unknown>;
+    const name = typeof e.name === 'string' ? e.name.trim() : '';
+    const prompt = typeof e.prompt === 'string' ? e.prompt : '';
+    if (!name || !prompt.trim()) {
+      continue;
+    }
+    const mode: CustomPromptMode =
+      e.mode === 'replace' || e.mode === 'newFile' ? e.mode : 'markdown';
+    prompts.push({
+      name,
+      prompt,
+      mode,
+      description: typeof e.description === 'string' ? e.description : undefined,
+    });
+  }
+  return prompts;
+}
+
+/**
+ * API key for the custom server held in VS Code SecretStorage. Cached here because
+ * endpoint resolution is synchronous; kept up to date by ApiKeyStore.
+ */
+let secretCustomServerApiKey: string | undefined;
+
+export function setSecretCustomServerApiKey(key: string | undefined): void {
+  secretCustomServerApiKey = key?.trim() || undefined;
 }
 
 /**
@@ -92,7 +149,7 @@ export function getConfiguredEndpoints(settings: ExtensionSettings = getSettings
       id: 'custom',
       label: settings.customServerName,
       baseUrl: settings.customServerUrl,
-      apiKey: settings.customServerApiKey || undefined,
+      apiKey: secretCustomServerApiKey ?? (settings.customServerApiKey || undefined),
     });
   }
 
@@ -101,11 +158,16 @@ export function getConfiguredEndpoints(settings: ExtensionSettings = getSettings
 
 /**
  * Merges global settings with per-model overrides (matching either "provider:model" or "model").
+ *
+ * When `detectedContextLength` is known (read from the server) and the user has not set a
+ * per-model contextLength override, the global contextLength is capped to it, so prompts never
+ * overflow a model with a smaller window. Detection never raises the configured budget.
  */
 export function resolveModelParameters(
   providerId: ProviderId,
   modelId: string,
-  settings: ExtensionSettings = getSettings()
+  settings: ExtensionSettings = getSettings(),
+  detectedContextLength?: number
 ): EffectiveModelParams {
   const qualifiedKey = `${providerId}:${modelId}`;
   const override = settings.modelOverrides[qualifiedKey] ?? settings.modelOverrides[modelId] ?? {};
@@ -118,7 +180,7 @@ export function resolveModelParameters(
     contextLength:
       typeof override.contextLength === 'number'
         ? clampInt(override.contextLength, 512, 131072)
-        : settings.contextLength,
+        : capToDetected(settings.contextLength, detectedContextLength),
     maxResponseTokens:
       typeof override.maxResponseTokens === 'number'
         ? clampInt(override.maxResponseTokens, 64, 32768)
@@ -128,6 +190,13 @@ export function resolveModelParameters(
         ? override.systemPrompt
         : settings.systemPrompt,
   };
+}
+
+function capToDetected(configured: number, detected: number | undefined): number {
+  if (typeof detected !== 'number' || !Number.isFinite(detected) || detected <= 0) {
+    return configured;
+  }
+  return clampInt(Math.min(configured, detected), 512, 131072);
 }
 
 function clampNumber(value: number, min: number, max: number): number {

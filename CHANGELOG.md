@@ -5,6 +5,38 @@ All notable changes to **LocalHost AI** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-02
+
+### Added
+- **Chat panel** in its own Activity Bar view, also openable as an editor tab (restored after reload): streaming Markdown with syntax highlighting, code-block Copy / Insert / Apply / New File actions, model dropdown, Stop, Regenerate, `/` command menu, file and selection attachments, active-editor context toggle, and per-workspace chat history.
+- **Agent mode**: multi-step tool use (`list_files`, `read_file`, `search_text`, `edit_file`, `write_file`, `run_command`) with in-chat diff review and approval for every edit and command, workspace-confined paths, and settings for auto-approval, step limit, and command timeout.
+- Tool calling in the OpenAI-compatible client, including recovery of tool calls that local models write as text (`<tool_call>`, `<tools>`, fenced or bare JSON).
+- **Inline chat** (`Ctrl+I` / `Cmd+I`): describe a change at the cursor or selection, review it as a diff, and refine it if discarded.
+- **Add Selection to Chat** (`Ctrl+Alt+K`) and **Open Chat** (`Ctrl+Alt+L`) commands.
+- Collapsible display of `<think>` reasoning blocks; reasoning is not replayed into later prompts.
+
+### Changed
+- `npm run package` writes to `release/localhost-ai-<version>.vsix` (git-ignored).
+
+## [0.2.0] - 2026-12-02
+
+### Added
+- Diff preview for every generated edit: review the change side by side and Apply or Discard it (`localhostAI.previewEdits`).
+- **Fix Problems** command and a **Fix with LocalHost AI** lightbulb quick fix driven by editor diagnostics; Refactor and Add Docstring are also offered in the lightbulb for selections.
+- **Generate Unit Tests** command that detects the project's test framework.
+- **Generate Commit Message** button in the Source Control view, streaming into the commit box and matching the repository's commit style.
+- `@localhost` chat commands `/fix`, `/tests`, `/commit`, `/new`, and `/prompt`, plus **Apply to Selection**, **Open in New Editor**, and **Use as Commit Message** buttons under responses.
+- Custom prompt templates (`localhostAI.customPrompts`) with `${selection}`, `${file}`, `${fileName}`, `${language}`, `${input}` placeholders, runnable from the Command Palette or chat.
+- Local models offered in VS Code's built-in Chat model picker through the Language Model Chat Provider API (VS Code 1.104+; `localhostAI.languageModelProvider.enabled`).
+- Secure storage of the custom server API key in the OS keychain (**Set / Clear Custom Server API Key** commands).
+- Automatic context-window detection for Ollama and LM Studio models (`localhostAI.autoDetectContextLength`).
+- Status bar toggle for inline completions.
+
+### Changed
+- **Explain Selection** now streams into the side pane as the model writes, and explains the whole file when nothing is selected.
+- Chat honours `#file` / `#selection` references.
+- Prompt context no longer sends the selected code twice, and large files send a window around the cursor instead of only the start of the file.
+
 ## [0.1.0] - 2026-12-01
 
 ### Added

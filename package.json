@@ -2,7 +2,7 @@
   "name": "localhost-ai",
   "displayName": "LocalHost AI",
   "description": "Use local models from Ollama, LM Studio, or any OpenAI-compatible server directly in VS Code. Everything stays on localhost, with no telemetry.",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "publisher": "LocalHostAI",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -34,7 +34,8 @@
   ],
   "activationEvents": [
     "onStartupFinished",
-    "onChatParticipant:localhostai.chat"
+    "onChatParticipant:localhostai.chat",
+    "onWebviewPanel:localhostAI.chatPanel"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -73,10 +74,96 @@
         "command": "localhostAI.showOutput",
         "title": "Show Output Log",
         "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.fixProblems",
+        "title": "Fix Problems",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.generateTests",
+        "title": "Generate Unit Tests",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.generateCommitMessage",
+        "title": "Generate Commit Message",
+        "category": "LocalHost AI",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "localhostAI.runCustomPrompt",
+        "title": "Run Custom Prompt...",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.setCustomServerApiKey",
+        "title": "Set Custom Server API Key (Secure)",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.clearCustomServerApiKey",
+        "title": "Clear Stored Custom Server API Key",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.applyProposal",
+        "title": "Apply Proposed Edit",
+        "category": "LocalHost AI",
+        "icon": "$(check)"
+      },
+      {
+        "command": "localhostAI.discardProposal",
+        "title": "Discard Proposed Edit",
+        "category": "LocalHost AI",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "localhostAI.chat.runAction",
+        "title": "Run Chat Action",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.openChat",
+        "title": "Open Chat",
+        "category": "LocalHost AI",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "localhostAI.newChat",
+        "title": "New Chat",
+        "category": "LocalHost AI",
+        "icon": "$(add)"
+      },
+      {
+        "command": "localhostAI.openChatInEditor",
+        "title": "Open Chat in Editor",
+        "category": "LocalHost AI",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "localhostAI.addSelectionToChat",
+        "title": "Add Selection to Chat",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.inlineChat",
+        "title": "Inline Chat (Edit at Cursor)",
+        "category": "LocalHost AI"
       }
     ],
     "menus": {
       "editor/context": [
+        {
+          "command": "localhostAI.inlineChat",
+          "when": "!editorReadonly",
+          "group": "9_localhostAI@0"
+        },
+        {
+          "command": "localhostAI.addSelectionToChat",
+          "when": "editorHasSelection",
+          "group": "9_localhostAI@0"
+        },
         {
           "command": "localhostAI.explainSelection",
           "when": "editorHasSelection",
@@ -91,6 +178,56 @@
           "command": "localhostAI.addDocstring",
           "when": "editorHasSelection && !editorReadonly",
           "group": "9_localhostAI@3"
+        },
+        {
+          "command": "localhostAI.fixProblems",
+          "when": "!editorReadonly",
+          "group": "9_localhostAI@4"
+        },
+        {
+          "command": "localhostAI.generateTests",
+          "when": "editorTextFocus",
+          "group": "9_localhostAI@5"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "localhostAI.generateCommitMessage",
+          "when": "scmProvider == git",
+          "group": "navigation@-1"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "localhostAI.applyProposal",
+          "when": "isInDiffEditor && resourceScheme == localhostai-proposal",
+          "group": "navigation@1"
+        },
+        {
+          "command": "localhostAI.discardProposal",
+          "when": "isInDiffEditor && resourceScheme == localhostai-proposal",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "localhostAI.applyProposal",
+          "when": "isInDiffEditor && resourceScheme == localhostai-proposal"
+        },
+        {
+          "command": "localhostAI.discardProposal",
+          "when": "isInDiffEditor && resourceScheme == localhostai-proposal"
+        },
+        {
+          "command": "localhostAI.chat.runAction",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "localhostAI.openChatInEditor",
+          "when": "view == localhostAI.chatView",
+          "group": "navigation@2"
         }
       ]
     },
@@ -113,6 +250,26 @@
           {
             "name": "docstring",
             "description": "Generate a docstring or doc comment for the selected code"
+          },
+          {
+            "name": "fix",
+            "description": "Fix problems in the selected code (uses editor diagnostics)"
+          },
+          {
+            "name": "tests",
+            "description": "Generate unit tests for the selected code or active file"
+          },
+          {
+            "name": "commit",
+            "description": "Write a commit message for the staged Git changes"
+          },
+          {
+            "name": "new",
+            "description": "Create a new file from a description"
+          },
+          {
+            "name": "prompt",
+            "description": "Run a custom prompt from localhostAI.customPrompts: /prompt <name> [input]"
           }
         ]
       }
@@ -143,7 +300,7 @@
         "localhostAI.customServerApiKey": {
           "type": "string",
           "default": "",
-          "description": "Optional Bearer token sent only to localhostAI.customServerUrl if your local server requires authentication."
+          "description": "Deprecated: prefer the 'LocalHost AI: Set Custom Server API Key (Secure)' command, which stores the key in your OS keychain. Plain-text Bearer token sent only to localhostAI.customServerUrl; used only when no securely stored key exists."
         },
         "localhostAI.temperature": {
           "type": "number",
@@ -157,7 +314,7 @@
           "default": 8192,
           "minimum": 512,
           "maximum": 131072,
-          "description": "Default context window token budget used to trim chat history and workspace context."
+          "description": "Default context window token budget used to trim chat history and workspace context. When localhostAI.autoDetectContextLength is on, this is capped to the context window the server reports for the active model."
         },
         "localhostAI.maxResponseTokens": {
           "type": "integer",
@@ -232,9 +389,127 @@
           "minimum": 16,
           "maximum": 512,
           "description": "Maximum tokens to generate for each inline completion."
+        },
+        "localhostAI.autoDetectContextLength": {
+          "type": "boolean",
+          "default": true,
+          "description": "Read each model's context window from Ollama (/api/show) or LM Studio (/api/v0/models) and cap localhostAI.contextLength to it. Detection never raises the configured budget."
+        },
+        "localhostAI.previewEdits": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a side-by-side diff and ask before applying generated edits (Refactor, Add Docstring, Fix, custom prompts, chat \"Apply to Selection\"). When off, edits are applied immediately (still undoable)."
+        },
+        "localhostAI.languageModelProvider.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer your local models in VS Code's built-in Chat model picker so they can be used outside @localhost (requires VS Code 1.104+)."
+        },
+        "localhostAI.customPrompts": {
+          "type": "array",
+          "default": [],
+          "markdownDescription": "Reusable prompt templates, run with **LocalHost AI: Run Custom Prompt...** or `@localhost /prompt <name>`. Placeholders: `${selection}`, `${file}`, `${fileName}`, `${language}`, `${input}` (asks you for text). `mode`: `markdown` shows the answer beside the editor, `replace` replaces the selection (with diff preview), `newFile` opens the result in a new editor.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "prompt"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Short name, used as /prompt <name> in chat."
+              },
+              "description": {
+                "type": "string",
+                "description": "Shown in the picker."
+              },
+              "prompt": {
+                "type": "string",
+                "description": "Prompt text with optional placeholders."
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "markdown",
+                  "replace",
+                  "newFile"
+                ],
+                "default": "markdown"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "localhostAI.agent.autoApproveEdits": {
+          "type": "boolean",
+          "default": false,
+          "description": "Agent mode: apply file edits without asking. Off by default — you review each diff in the chat."
+        },
+        "localhostAI.agent.autoApproveCommands": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Agent mode: run terminal commands without asking. **Not recommended** — commands run with your user permissions."
+        },
+        "localhostAI.agent.maxSteps": {
+          "type": "integer",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Agent mode: maximum model/tool round trips per request."
+        },
+        "localhostAI.agent.commandTimeoutMs": {
+          "type": "integer",
+          "default": 120000,
+          "minimum": 5000,
+          "maximum": 600000,
+          "description": "Agent mode: timeout for each approved terminal command."
         }
       }
-    }
+    },
+    "languageModelChatProviders": [
+      {
+        "vendor": "localhostai",
+        "displayName": "LocalHost AI"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "localhostAI",
+          "title": "LocalHost AI",
+          "icon": "media/chat-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "localhostAI": [
+        {
+          "type": "webview",
+          "id": "localhostAI.chatView",
+          "name": "Chat"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "localhostAI.inlineChat",
+        "key": "ctrl+i",
+        "mac": "cmd+i",
+        "when": "editorTextFocus && !editorReadonly"
+      },
+      {
+        "command": "localhostAI.openChat",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l"
+      },
+      {
+        "command": "localhostAI.addSelectionToChat",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run build:prod",
@@ -246,15 +521,19 @@
     "test:unit": "npm run compile-tests && node --test out-test/test/unit/*.test.js",
     "test:integration": "npm run compile-tests && npm run build && node out-test/test/integration/runTest.js",
     "test": "npm run check-types && npm run test:unit",
-    "package": "vsce package"
+    "package": "node -e \"require('fs').mkdirSync('release',{recursive:true})\" && vsce package --out release/"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
     "@types/node": "^20.17.0",
     "@types/vscode": "^1.90.0",
+    "@vscode/codicons": "^0.0.46-24",
     "@vscode/test-electron": "^2.4.1",
     "@vscode/vsce": "^3.2.0",
+    "dompurify": "^3.5.0",
     "esbuild": "^0.24.2",
+    "highlight.js": "^11.12.0",
+    "marked": "^18.4.0",
     "mocha": "^10.8.2",
     "ovsx": "^0.10.2",
     "typescript": "^5.7.2"

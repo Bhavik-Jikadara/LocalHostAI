@@ -1,0 +1,993 @@
+import * as vscode from 'vscode';
+import { buildAgentSystemPrompt } from '../agent/agentPrompt';
+import { fitAgentMessages } from '../agent/history';
+import { toWorkspaceRelative } from '../agent/paths';
+import {
+  AGENT_TOOLS,
+  describeToolCall,
+  getAgentSettings,
+  runAgentTool,
+  type ApprovalRequest,
+} from '../agent/tools';
+import { formatSlashCommandPrompt } from '../chat/chatParticipant';
+import { generateCommitMessage } from '../commands/commitMessage';
+import { findCustomPrompt, renderCustomPrompt } from '../commands/customPrompts';
+import { getSettings } from '../config/settings';
+import { collectEditorContext, isSensitiveFileName } from '../context/contextBuilder';
+import { assemblePromptMessages, trimTextToTokens, type ContextSnippet } from '../context/tokenBudget';
+import { applyEditWithPreview, openProposedFileDiff, type FileDiffHandle } from '../edits/editPreview';
+import { LocalHostAiError } from '../provider/errors';
+import { OpenAiCompatibleClient } from '../provider/openAiCompatibleClient';
+import type { ChatMessage } from '../provider/types';
+import { getGitApi, pickRepository } from '../services/git';
+import { resolveActiveModel, type ExtensionServices, type ResolvedModel } from '../services/llmSession';
+import { splitFirstWord, stripThinking } from '../utils/text';
+import {
+  ConversationStore,
+  newId,
+  toUiMessage,
+  type Conversation,
+  type StoredMessage,
+} from './conversationStore';
+import type {
+  ChatMode,
+  CodeActionType,
+  ContextChip,
+  ExtensionToWebview,
+  SlashCommandInfo,
+  UiMessage,
+  UiPart,
+  UiToolCall,
+  ViewState,
+  WebviewToExtension,
+} from './protocol';
+
+const MODE_STATE_KEY = 'localhostAI.chat.mode';
+const MAX_TOOL_OUTPUT_IN_UI = 4000;
+
+export const PANEL_SLASH_COMMANDS: SlashCommandInfo[] = [
+  { name: 'explain', description: 'Explain the selected code or active file' },
+  { name: 'fix', description: 'Fix problems in the selected code (uses editor diagnostics)' },
+  { name: 'refactor', description: 'Refactor the selected code' },
+  { name: 'docstring', description: 'Add documentation comments' },
+  { name: 'tests', description: 'Generate unit tests' },
+  { name: 'new', description: 'Create a new file from a description' },
+  { name: 'commit', description: 'Write a commit message for staged changes' },
+  { name: 'prompt', description: 'Run a custom prompt: /prompt <name> [input]' },
+  { name: 'clear', description: 'Start a new chat' },
+];
+const KNOWN_COMMANDS = new Set(PANEL_SLASH_COMMANDS.map((c) => c.name));
+
+interface Attachment {
+  chip: ContextChip;
+  snippet: () => Promise<ContextSnippet | undefined>;
+}
+
+interface PendingApproval {
+  resolve: (approved: boolean) => void;
+  file?: ApprovalRequest['file'];
+  title: string;
+  diffHandle?: FileDiffHandle;
+}
+
+/**
+ * Shared state for all chat views: conversation storage, editor tracking, and the sessions.
+ */
+export class ChatEngine implements vscode.Disposable {
+  public readonly store: ConversationStore;
+  private readonly sessions = new Set<ChatSession>();
+  private readonly disposables: vscode.Disposable[] = [];
+  private lastEditor: vscode.TextEditor | undefined = vscode.window.activeTextEditor;
+  private editorContextTimer: NodeJS.Timeout | undefined;
+
+  constructor(public readonly services: ExtensionServices) {
+    this.store = new ConversationStore(services.context.workspaceState);
+    this.disposables.push(
+      vscode.window.onDidChangeActiveTextEditor((editor) => {
+        if (editor && isChatTarget(editor)) {
+          this.lastEditor = editor;
+        }
+        this.scheduleEditorContext();
+      }),
+      vscode.window.onDidChangeTextEditorSelection((e) => {
+        if (isChatTarget(e.textEditor)) {
+          this.lastEditor = e.textEditor;
+          this.scheduleEditorContext();
+        }
+      }),
+      services.registry.onDidChangeActiveModel(() => this.broadcastState()),
+      services.discovery.onDidChange(() => this.broadcastState()),
+      this.store.onDidChange(() => {
+        for (const session of this.sessions) {
+          session.postHistory();
+        }
+      })
+    );
+  }
+
+  /** The editor chat actions apply to: the active one, or the last focused text editor. */
+  public targetEditor(): vscode.TextEditor | undefined {
+    const active = vscode.window.activeTextEditor;
+    if (active && isChatTarget(active)) {
+      return active;
+    }
+    if (this.lastEditor && vscode.window.visibleTextEditors.includes(this.lastEditor)) {
+      return this.lastEditor;
+    }
+    return vscode.window.visibleTextEditors.find(isChatTarget);
+  }
+
+  public editorLabel(): string | undefined {
+    const editor = this.targetEditor();
+    if (!editor || isSensitiveFileName(editor.document.fileName)) {
+      return undefined;
+    }
+    const rel = vscode.workspace.asRelativePath(editor.document.uri, false);
+    if (editor.selection.isEmpty) {
+      return rel;
+    }
+    return `${rel}:${editor.selection.start.line + 1}-${editor.selection.end.line + 1}`;
+  }
+
+  public getMode(): ChatMode {
+    return this.services.context.workspaceState.get<ChatMode>(MODE_STATE_KEY, 'ask');
+  }
+
+  public async setMode(mode: ChatMode): Promise<void> {
+    await this.services.context.workspaceState.update(MODE_STATE_KEY, mode);
+  }
+
+  public createSession(webview: vscode.Webview, isEditorTab: boolean, conversationId?: string): ChatSession {
+    const session = new ChatSession(this, webview, isEditorTab, conversationId);
+    this.sessions.add(session);
+    return session;
+  }
+
+  public removeSession(session: ChatSession): void {
+    this.sessions.delete(session);
+  }
+
+  public dispose(): void {
+    for (const session of this.sessions) {
+      session.dispose();
+    }
+    this.disposables.forEach((d) => d.dispose());
+    this.store.dispose();
+  }
+
+  private broadcastState(): void {
+    for (const session of this.sessions) {
+      session.postState();
+    }
+  }
+
+  private scheduleEditorContext(): void {
+    if (this.editorContextTimer) {
+      clearTimeout(this.editorContextTimer);
+    }
+    this.editorContextTimer = setTimeout(() => {
+      const label = this.editorLabel();
+      for (const session of this.sessions) {
+        session.post({ type: 'editorContext', label });
+      }
+    }, 150);
+  }
+}
+
+/**
+ * One chat view (sidebar or editor tab) bound to a conversation.
+ */
+export class ChatSession implements vscode.Disposable {
+  private conversation: Conversation;
+  private attachments: Attachment[] = [];
+  private includeActiveEditor = true;
+  private busy = false;
+  private abort: AbortController | undefined;
+  private readonly approvals = new Map<string, PendingApproval>();
+  private readonly subscription: vscode.Disposable;
+  private readonly onDidChangeConversationEmitter = new vscode.EventEmitter<string>();
+  /** Fires with the conversation id when the view switches conversations (for panel restore). */
+  public readonly onDidChangeConversation = this.onDidChangeConversationEmitter.event;
+
+  constructor(
+    private readonly engine: ChatEngine,
+    private readonly webview: vscode.Webview,
+    private readonly isEditorTab: boolean,
+    conversationId?: string
+  ) {
+    this.conversation =
+      (conversationId && engine.store.get(conversationId)) || engine.store.create(engine.getMode());
+    this.subscription = webview.onDidReceiveMessage((msg: WebviewToExtension) => {
+      void this.handle(msg).catch((err) => engine.services.logger.error('Chat view message failed', err));
+    });
+  }
+
+  public get conversationId(): string {
+    return this.conversation.id;
+  }
+
+  public post(message: ExtensionToWebview): void {
+    void this.webview.postMessage(message);
+  }
+
+  public postState(): void {
+    this.post({ type: 'state', state: this.buildState() });
+  }
+
+  public postHistory(): void {
+    // History list changes are rare; a full state refresh keeps things simple.
+    if (!this.busy) {
+      this.postState();
+    }
+  }
+
+  public newChat(): void {
+    if (this.busy) {
+      this.stop();
+    }
+    this.conversation = this.engine.store.create(this.engine.getMode());
+    this.attachments = [];
+    this.onDidChangeConversationEmitter.fire(this.conversation.id);
+    this.postState();
+    this.post({ type: 'focusInput' });
+  }
+
+  public prefill(text: string): void {
+    this.post({ type: 'prefill', text });
+  }
+
+  /** Adds the current editor selection (or file) as a context chip. */
+  public attachSelection(): void {
+    const editor = this.engine.targetEditor();
+    if (!editor) {
+      void vscode.window.showInformationMessage('Open a file in the editor first.');
+      return;
+    }
+    const doc = editor.document;
+    const rel = vscode.workspace.asRelativePath(doc.uri, false);
+    if (editor.selection.isEmpty) {
+      this.attachFile(doc.uri);
+      return;
+    }
+    const text = doc.getText(editor.selection);
+    const lines = `${editor.selection.start.line + 1}-${editor.selection.end.line + 1}`;
+    const label = `${rel.split('/').pop()}:${lines}`;
+    this.addAttachment({
+      chip: { id: newId('chip'), kind: 'selection', label, detail: `${rel}:${lines}` },
+      snippet: async () => ({
+        label: `Attached selection (${rel}:${lines}, ${doc.languageId})`,
+        content: `\`\`\`${doc.languageId}\n${text}\n\`\`\``,
+        priority: 1,
+      }),
+    });
+  }
+
+  public dispose(): void {
+    this.stop();
+    this.subscription.dispose();
+    this.onDidChangeConversationEmitter.dispose();
+    this.engine.removeSession(this);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Webview message handling
+
+  private async handle(msg: WebviewToExtension): Promise<void> {
+    switch (msg.type) {
+      case 'ready':
+        this.postState();
+        if (this.engine.services.discovery.getStatuses().length === 0) {
+          void this.engine.services.discovery.refreshServers();
+        }
+        return;
+      case 'send':
+        await this.send(msg.text);
+        return;
+      case 'stop':
+        this.stop();
+        return;
+      case 'newChat':
+        this.newChat();
+        return;
+      case 'openConversation': {
+        const conversation = this.engine.store.get(msg.id);
+        if (conversation && !this.busy) {
+          this.conversation = conversation;
+          this.onDidChangeConversationEmitter.fire(conversation.id);
+          this.postState();
+        }
+        return;
+      }
+      case 'deleteConversation':
+        await this.engine.store.delete(msg.id);
+        if (msg.id === this.conversation.id) {
+          this.newChat();
+        }
+        return;
+      case 'selectModel': {
+        const model = this.engine.services.discovery
+          .getAllModels()
+          .find((m) => `${m.providerId}::${m.id}` === msg.key);
+        if (model) {
+          await this.engine.services.registry.setActiveModel(model);
+        }
+        return;
+      }
+      case 'setMode':
+        await this.engine.setMode(msg.mode);
+        this.conversation.mode = msg.mode;
+        this.postState();
+        return;
+      case 'attachFile':
+        await this.pickAndAttachFile();
+        return;
+      case 'attachSelection':
+        this.attachSelection();
+        return;
+      case 'removeChip':
+        this.attachments = this.attachments.filter((a) => a.chip.id !== msg.id);
+        this.postState();
+        return;
+      case 'toggleActiveEditor':
+        this.includeActiveEditor = msg.value;
+        this.postState();
+        return;
+      case 'codeAction':
+        await this.runCodeAction(msg.action, msg.code, msg.language);
+        return;
+      case 'toolDecision':
+        this.decide(msg.toolCallId, msg.approved);
+        return;
+      case 'openToolDiff':
+        await this.openToolDiff(msg.toolCallId);
+        return;
+      case 'retry':
+        await this.retry();
+        return;
+      case 'refreshModels':
+        await this.engine.services.discovery.refreshServers();
+        return;
+      case 'openSettings':
+        await vscode.commands.executeCommand('workbench.action.openSettings', 'localhostAI');
+        return;
+      case 'openInEditor':
+        await vscode.commands.executeCommand('localhostAI.openChatInEditor', this.conversation.id);
+        return;
+    }
+  }
+
+  private buildState(): ViewState {
+    const { discovery, registry } = this.engine.services;
+    const active = registry.getActiveModel();
+    return {
+      conversationId: this.conversation.id,
+      title: this.conversation.title,
+      messages: this.conversation.messages.map(toUiMessage),
+      history: this.engine.store.list(),
+      models: discovery.getAllModels().map((m) => ({
+        key: `${m.providerId}::${m.id}`,
+        label: m.id,
+        group: m.providerLabel,
+      })),
+      activeModelKey: active ? `${active.providerId}::${active.modelId}` : undefined,
+      mode: this.engine.getMode(),
+      busy: this.busy,
+      chips: this.attachments.map((a) => a.chip),
+      includeActiveEditor: this.includeActiveEditor,
+      activeEditorLabel: this.engine.editorLabel(),
+      slashCommands: PANEL_SLASH_COMMANDS,
+      isEditorTab: this.isEditorTab,
+    };
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Sending
+
+  private async send(rawText: string): Promise<void> {
+    const text = rawText.trim();
+    if (!text || this.busy) {
+      return;
+    }
+
+    const slash = text.match(/^\/(\w+)\s*([\s\S]*)$/);
+    const command = slash && KNOWN_COMMANDS.has(slash[1].toLowerCase()) ? slash[1].toLowerCase() : undefined;
+    const rest = slash ? slash[2] : text;
+
+    if (command === 'clear') {
+      this.newChat();
+      return;
+    }
+
+    const editor = this.engine.targetEditor();
+    let promptText = text;
+    if (command === 'prompt') {
+      const { first, rest: input } = splitFirstWord(rest);
+      const custom = first ? findCustomPrompt(first) : undefined;
+      if (!custom) {
+        const names = getSettings().customPrompts.map((p) => `\`${p.name}\``);
+        this.pushLocalExchange(
+          text,
+          names.length > 0
+            ? `Unknown prompt \`${first}\`. Available: ${names.join(', ')}.`
+            : 'No custom prompts are defined. Add them in the `localhostAI.customPrompts` setting.'
+        );
+        return;
+      }
+      const rendered = await renderCustomPrompt(custom, editor, input);
+      if (rendered === undefined) {
+        return;
+      }
+      promptText = rendered;
+    } else if (command && command !== 'commit') {
+      promptText = formatSlashCommandPrompt(command, rest, editor?.document.languageId);
+    }
+
+    const resolved = await resolveActiveModel(this.engine.services, { interactive: false });
+    const mode = this.engine.getMode();
+    const chips = this.attachments.map((a) => a.chip);
+    const userMessage: StoredMessage = {
+      id: newId('m'),
+      role: 'user',
+      parts: [{ kind: 'text', text }],
+      chips: chips.length > 0 ? chips : undefined,
+      mode,
+      llm: [{ role: 'user', content: promptText }],
+    };
+    const assistant: StoredMessage = {
+      id: newId('m'),
+      role: 'assistant',
+      parts: [],
+      mode,
+      model: resolved?.model.modelId,
+      pending: true,
+      llm: [],
+    };
+
+    if (this.conversation.messages.length === 0) {
+      this.conversation.title = text.replace(/\s+/g, ' ').slice(0, 60);
+    }
+    this.conversation.messages.push(userMessage, assistant);
+    this.post({ type: 'message', message: toUiMessage(userMessage) });
+    this.post({ type: 'message', message: toUiMessage(assistant) });
+
+    if (!resolved) {
+      assistant.pending = false;
+      assistant.error =
+        'No local model is selected or reachable. Start Ollama or LM Studio, then pick a model from the dropdown above.';
+      this.post({ type: 'message', message: toUiMessage(assistant) });
+      await this.engine.store.save(this.conversation);
+      return;
+    }
+
+    const snippets = await this.collectSnippets(editor, command === 'fix');
+    this.attachments = [];
+
+    this.setBusy(true);
+    const controller = new AbortController();
+    this.abort = controller;
+    try {
+      if (command === 'commit') {
+        await this.runCommit(assistant, resolved, controller.signal);
+      } else if (mode === 'agent') {
+        await this.runAgent(userMessage, assistant, resolved, snippets, editor, controller.signal);
+      } else {
+        await this.runAsk(userMessage, assistant, resolved, snippets, controller.signal);
+      }
+    } catch (err) {
+      if (err instanceof LocalHostAiError && err.code === 'ABORTED') {
+        appendText(assistant, '\n\n_Stopped._');
+      } else {
+        this.engine.services.logger.error('Chat request failed', err);
+        assistant.error = describeError(err);
+      }
+    } finally {
+      assistant.pending = false;
+      this.abort = undefined;
+      this.rejectAllApprovals();
+      this.post({ type: 'message', message: toUiMessage(assistant) });
+      this.setBusy(false);
+      await this.engine.store.save(this.conversation);
+    }
+  }
+
+  private async runAsk(
+    user: StoredMessage,
+    assistant: StoredMessage,
+    resolved: ResolvedModel,
+    snippets: ContextSnippet[],
+    signal: AbortSignal
+  ): Promise<void> {
+    const history = this.plainHistory(user);
+    const messages = assemblePromptMessages({
+      systemPrompt: resolved.params.systemPrompt,
+      userPrompt: user.llm[0].content,
+      history,
+      contextSnippets: snippets,
+      contextLength: resolved.params.contextLength,
+      maxResponseTokens: resolved.params.maxResponseTokens,
+    });
+
+    const client = new OpenAiCompatibleClient(resolved.endpoint, this.engine.services.logger);
+    const result = await client.streamChat(
+      {
+        model: resolved.model.modelId,
+        messages,
+        temperature: resolved.params.temperature,
+        maxTokens: resolved.params.maxResponseTokens,
+        signal,
+        timeoutMs: resolved.settings.requestTimeoutMs,
+      },
+      { onToken: (token) => this.streamText(assistant, token) }
+    );
+    assistant.llm = [{ role: 'assistant', content: result.content }];
+  }
+
+  private async runAgent(
+    user: StoredMessage,
+    assistant: StoredMessage,
+    resolved: ResolvedModel,
+    snippets: ContextSnippet[],
+    editor: vscode.TextEditor | undefined,
+    signal: AbortSignal
+  ): Promise<void> {
+    const folder = (editor && vscode.workspace.getWorkspaceFolder(editor.document.uri)) ?? vscode.workspace.workspaceFolders?.[0];
+    if (!folder) {
+      throw new LocalHostAiError('HTTP_ERROR', 'Agent mode needs an open folder. Open a folder or workspace, then try again.');
+    }
+    const settings = getAgentSettings();
+    const params = resolved.params;
+    const maxTokens = Math.max(params.maxResponseTokens, Math.min(4096, Math.floor(params.contextLength / 4)));
+    const budget = Math.max(1024, params.contextLength - maxTokens);
+
+    const system = buildAgentSystemPrompt({
+      basePrompt: params.systemPrompt,
+      workspaceName: folder.name,
+      platform: process.platform,
+      shell: vscode.env.shell || 'default shell',
+      activeFile:
+        editor && vscode.workspace.getWorkspaceFolder(editor.document.uri) === folder
+          ? toWorkspaceRelative(folder.uri.fsPath, editor.document.uri.fsPath)
+          : undefined,
+    });
+
+    const contextBlock = snippets.length
+      ? trimTextToTokens(
+          snippets.map((s) => `### ${s.label}\n${s.content}`).join('\n\n'),
+          Math.floor(budget * 0.35)
+        ) + '\n\n### Request\n'
+      : '';
+    const userTurn: ChatMessage = { role: 'user', content: contextBlock + user.llm[0].content };
+
+    const history = this.replayHistory(user);
+    const base: ChatMessage[] = [{ role: 'system', content: system }, ...history, userTurn];
+    const currentUserIndex = base.length - 1;
+    const turn: ChatMessage[] = [];
+    const client = new OpenAiCompatibleClient(resolved.endpoint, this.engine.services.logger);
+
+    let finished = false;
+    for (let step = 0; step < settings.maxSteps; step++) {
+      const messages = fitAgentMessages([...base, ...turn], currentUserIndex, budget);
+      const textPart: { kind: 'text'; text: string } = { kind: 'text', text: '' };
+      let partAdded = false;
+
+      const result = await client.streamChat(
+        {
+          model: resolved.model.modelId,
+          messages,
+          temperature: params.temperature,
+          maxTokens,
+          tools: AGENT_TOOLS,
+          signal,
+          timeoutMs: resolved.settings.requestTimeoutMs,
+        },
+        {
+          onToken: (token) => {
+            if (!partAdded) {
+              assistant.parts.push(textPart);
+              partAdded = true;
+            }
+            textPart.text += token;
+            this.post({ type: 'delta', messageId: assistant.id, text: token });
+          },
+        }
+      );
+
+      // Text-encoded tool calls are stripped from the content; resync the displayed text.
+      if (partAdded && textPart.text !== result.content) {
+        textPart.text = result.content;
+        if (!textPart.text.trim()) {
+          assistant.parts.splice(assistant.parts.indexOf(textPart), 1);
+        }
+        this.post({ type: 'message', message: toUiMessage(assistant) });
+      }
+
+      turn.push({
+        role: 'assistant',
+        content: result.content,
+        tool_calls: result.toolCalls.length > 0 ? result.toolCalls : undefined,
+      });
+      if (result.toolCalls.length === 0) {
+        finished = true;
+        break;
+      }
+
+      for (const call of result.toolCalls) {
+        if (signal.aborted) {
+          throw new LocalHostAiError('ABORTED', 'Request was cancelled.');
+        }
+        const tool: UiToolCall = {
+          id: newId('t'),
+          name: call.function.name,
+          title: describeToolCall(call.function.name, call.function.arguments),
+          status: 'running',
+        };
+        const part: UiPart = { kind: 'tool', tool };
+        assistant.parts.push(part);
+        this.post({ type: 'message', message: toUiMessage(assistant) });
+
+        const outcome = await runAgentTool(call.function.name, call.function.arguments, {
+          root: folder.uri,
+          signal,
+          settings,
+          approve: (request) => this.requestApproval(assistant, tool, request),
+        });
+
+        tool.status = outcome.isError
+          ? outcome.summary === 'Rejected' || outcome.summary === 'Declined'
+            ? 'rejected'
+            : 'error'
+          : 'done';
+        tool.summary = outcome.summary;
+        tool.output =
+          outcome.output.length > MAX_TOOL_OUTPUT_IN_UI
+            ? `${outcome.output.slice(0, MAX_TOOL_OUTPUT_IN_UI)}\n…`
+            : outcome.output;
+        tool.canOpenDiff = false;
+        this.post({ type: 'message', message: toUiMessage(assistant) });
+        turn.push({ role: 'tool', tool_call_id: call.id, content: outcome.output });
+      }
+    }
+
+    if (!finished) {
+      appendText(
+        assistant,
+        `\n\n_Stopped after ${settings.maxSteps} steps (localhostAI.agent.maxSteps). Send "continue" to keep going._`
+      );
+    }
+    assistant.llm = turn;
+  }
+
+  private async runCommit(assistant: StoredMessage, resolved: ResolvedModel, signal: AbortSignal): Promise<void> {
+    const api = await getGitApi();
+    const repo = api ? await pickRepository(api) : undefined;
+    if (!repo) {
+      appendText(assistant, 'No Git repository found in this workspace.');
+      return;
+    }
+    this.streamText(assistant, '```text\n');
+    const result = await generateCommitMessage(repo, resolved, this.engine.services.logger, {
+      signal,
+      onToken: (token) => this.streamText(assistant, token),
+    });
+    this.streamText(assistant, '\n```\n');
+    if (!result) {
+      setText(assistant, 'There are no changes to describe.');
+      return;
+    }
+    repo.inputBox.value = result.message;
+    setText(
+      assistant,
+      '```text\n' +
+        result.message +
+        '\n```\n\nI put this message in the Source Control commit box' +
+        (result.staged ? '.' : ' (nothing was staged, so it describes all changes).')
+    );
+    assistant.llm = [{ role: 'assistant', content: result.message }];
+  }
+
+  private async retry(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    const messages = this.conversation.messages;
+    let lastUser = messages.length - 1;
+    while (lastUser >= 0 && messages[lastUser].role !== 'user') {
+      lastUser--;
+    }
+    if (lastUser < 0) {
+      return;
+    }
+    const text = messages[lastUser].parts.map((p) => (p.kind === 'text' ? p.text : '')).join('');
+    messages.splice(lastUser);
+    this.postState();
+    await this.send(text);
+  }
+
+  public stop(): void {
+    this.abort?.abort();
+    this.rejectAllApprovals();
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Approvals
+
+  private requestApproval(
+    assistant: StoredMessage,
+    tool: UiToolCall,
+    request: ApprovalRequest
+  ): Promise<boolean> {
+    if (this.abort?.signal.aborted) {
+      return Promise.resolve(false);
+    }
+    tool.status = 'awaiting-approval';
+    tool.diff = request.diff;
+    tool.command = request.command;
+    tool.canOpenDiff = Boolean(request.file);
+    this.post({ type: 'message', message: toUiMessage(assistant) });
+
+    return new Promise<boolean>((resolve) => {
+      this.approvals.set(tool.id, {
+        resolve: (approved) => {
+          tool.status = 'running';
+          tool.canOpenDiff = false;
+          this.post({ type: 'message', message: toUiMessage(assistant) });
+          resolve(approved);
+        },
+        file: request.file,
+        title: tool.title,
+      });
+    });
+  }
+
+  private decide(toolCallId: string, approved: boolean): void {
+    const pending = this.approvals.get(toolCallId);
+    if (!pending) {
+      return;
+    }
+    this.approvals.delete(toolCallId);
+    void pending.diffHandle?.close();
+    pending.resolve(approved);
+  }
+
+  private async openToolDiff(toolCallId: string): Promise<void> {
+    const pending = this.approvals.get(toolCallId);
+    if (!pending?.file) {
+      return;
+    }
+    await pending.diffHandle?.close();
+    const { uri, exists, proposed } = pending.file;
+    const handle = await openProposedFileDiff(uri, exists, proposed, `${pending.title} (proposed by agent)`);
+    pending.diffHandle = handle;
+    void handle.decision.then((decision) => this.decide(toolCallId, decision === 'apply'));
+  }
+
+  private rejectAllApprovals(): void {
+    for (const id of [...this.approvals.keys()]) {
+      this.decide(id, false);
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Context and history
+
+  private async collectSnippets(editor: vscode.TextEditor | undefined, includeDiagnostics: boolean): Promise<ContextSnippet[]> {
+    const snippets: ContextSnippet[] = [];
+    for (const attachment of this.attachments) {
+      const snippet = await attachment.snippet();
+      if (snippet) {
+        snippets.push(snippet);
+      }
+    }
+    if (this.includeActiveEditor && editor) {
+      snippets.push(
+        ...collectEditorContext({ editor, includeOpenFiles: false, includeDiagnostics }).snippets
+      );
+    }
+    return snippets;
+  }
+
+  /** History as plain user/assistant text, for Ask mode. */
+  private plainHistory(current: StoredMessage): ChatMessage[] {
+    const history: ChatMessage[] = [];
+    for (const message of this.conversation.messages) {
+      if (message === current) {
+        break;
+      }
+      if (message.role === 'user') {
+        history.push({ role: 'user', content: message.llm[0]?.content ?? partsText(message.parts) });
+      } else {
+        const text = stripThinking(partsText(message.parts)).trim();
+        if (text) {
+          history.push({ role: 'assistant', content: text });
+        }
+      }
+    }
+    return history;
+  }
+
+  /** History with tool calls preserved, for Agent mode. */
+  private replayHistory(current: StoredMessage): ChatMessage[] {
+    const history: ChatMessage[] = [];
+    for (const message of this.conversation.messages) {
+      if (message === current) {
+        break;
+      }
+      if (message.role === 'user') {
+        history.push(...message.llm);
+      } else if (message.llm.length > 0) {
+        history.push(
+          ...message.llm.map((m) => (m.role === 'assistant' ? { ...m, content: stripThinking(m.content) } : m))
+        );
+      } else {
+        const text = partsText(message.parts).trim();
+        history.push({ role: 'assistant', content: text || '(no response)' });
+      }
+    }
+    // A dangling tool call without results would make some servers reject the request.
+    return dropUnansweredToolCalls(history);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Attachments and code actions
+
+  private async pickAndAttachFile(): Promise<void> {
+    const uris = await vscode.workspace.findFiles('**/*', '**/{node_modules,.git,dist,out,build}/**', 5000);
+    const items = uris
+      .filter((u) => !isSensitiveFileName(u.fsPath))
+      .map((uri) => {
+        const rel = vscode.workspace.asRelativePath(uri, false);
+        return { label: rel.split('/').pop() ?? rel, description: rel, uri };
+      })
+      .sort((a, b) => a.description.localeCompare(b.description));
+    const picked = await vscode.window.showQuickPick(items, {
+      title: 'LocalHost AI: Attach files to chat',
+      placeHolder: 'Search workspace files',
+      matchOnDescription: true,
+      canPickMany: true,
+    });
+    for (const item of picked ?? []) {
+      this.attachFile(item.uri);
+    }
+  }
+
+  private attachFile(uri: vscode.Uri): void {
+    const rel = vscode.workspace.asRelativePath(uri, false);
+    if (this.attachments.some((a) => a.chip.kind === 'file' && a.chip.detail === rel)) {
+      return;
+    }
+    this.addAttachment({
+      chip: { id: newId('chip'), kind: 'file', label: rel.split('/').pop() ?? rel, detail: rel },
+      snippet: async () => {
+        try {
+          const doc = await vscode.workspace.openTextDocument(uri);
+          return {
+            label: `Attached file (${rel}, ${doc.languageId})`,
+            content: `\`\`\`${doc.languageId}\n${doc.getText()}\n\`\`\``,
+            priority: 1,
+          };
+        } catch {
+          return undefined;
+        }
+      },
+    });
+  }
+
+  private addAttachment(attachment: Attachment): void {
+    this.attachments.push(attachment);
+    this.postState();
+    this.post({ type: 'focusInput' });
+  }
+
+  private async runCodeAction(action: CodeActionType, code: string, language?: string): Promise<void> {
+    if (action === 'copy') {
+      await vscode.env.clipboard.writeText(code);
+      vscode.window.setStatusBarMessage('LocalHost AI: Copied code to clipboard', 2000);
+      return;
+    }
+    if (action === 'newFile') {
+      const doc = await vscode.workspace.openTextDocument({ language: normalizeLanguage(language), content: code });
+      await vscode.window.showTextDocument(doc, { preview: false });
+      return;
+    }
+
+    const editor = this.engine.targetEditor();
+    if (!editor) {
+      void vscode.window.showInformationMessage('Open a file in the editor first.');
+      return;
+    }
+    if (action === 'insert') {
+      await vscode.window.showTextDocument(editor.document, editor.viewColumn);
+      await editor.edit((builder) => builder.replace(editor.selection, code));
+      return;
+    }
+    // apply: replace the selection (or insert at the cursor) after a diff preview.
+    await applyEditWithPreview({
+      document: editor.document,
+      range: new vscode.Range(editor.selection.start, editor.selection.end),
+      newText: code,
+      documentVersion: editor.document.version,
+      title: editor.selection.isEmpty ? 'Insert chat code' : 'Apply chat code',
+      preview: getSettings().previewEdits,
+    });
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Helpers
+
+  private streamText(message: StoredMessage, token: string): void {
+    const last = message.parts[message.parts.length - 1];
+    if (last && last.kind === 'text') {
+      last.text += token;
+    } else {
+      message.parts.push({ kind: 'text', text: token });
+    }
+    this.post({ type: 'delta', messageId: message.id, text: token });
+  }
+
+  private pushLocalExchange(userText: string, reply: string): void {
+    const user: StoredMessage = { id: newId('m'), role: 'user', parts: [{ kind: 'text', text: userText }], llm: [] };
+    const assistant: StoredMessage = { id: newId('m'), role: 'assistant', parts: [{ kind: 'text', text: reply }], llm: [] };
+    this.conversation.messages.push(user, assistant);
+    this.post({ type: 'message', message: toUiMessage(user) });
+    this.post({ type: 'message', message: toUiMessage(assistant) });
+  }
+
+  private setBusy(busy: boolean): void {
+    this.busy = busy;
+    this.post({ type: 'busy', busy });
+  }
+}
+
+function isChatTarget(editor: vscode.TextEditor): boolean {
+  const scheme = editor.document.uri.scheme;
+  return scheme === 'file' || scheme === 'untitled';
+}
+
+function partsText(parts: readonly UiPart[]): string {
+  return parts.map((p) => (p.kind === 'text' ? p.text : '')).join('');
+}
+
+function appendText(message: UiMessage, text: string): void {
+  const last = message.parts[message.parts.length - 1];
+  if (last && last.kind === 'text') {
+    last.text += text;
+  } else {
+    message.parts.push({ kind: 'text', text });
+  }
+}
+
+function setText(message: UiMessage, text: string): void {
+  message.parts = [{ kind: 'text', text }];
+}
+
+function dropUnansweredToolCalls(messages: ChatMessage[]): ChatMessage[] {
+  const answered = new Set(messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id));
+  return messages.map((m) =>
+    m.tool_calls && m.tool_calls.some((c) => !answered.has(c.id))
+      ? { ...m, tool_calls: m.tool_calls.filter((c) => answered.has(c.id)) }
+      : m
+  ).map((m) => (m.tool_calls && m.tool_calls.length === 0 ? { role: m.role, content: m.content } : m));
+}
+
+function describeError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/does not support tools|tools? (?:is|are) not supported|tool.?call/i.test(message)) {
+    return `${message}\n\nAgent mode needs a model with tool calling (for example qwen2.5-coder, qwen3, or llama3.1). Pick another model or switch to Ask mode.`;
+  }
+  return message;
+}
+
+const LANGUAGE_ALIASES: Record<string, string> = {
+  ts: 'typescript', tsx: 'typescriptreact', js: 'javascript', jsx: 'javascriptreact', py: 'python',
+  rb: 'ruby', rs: 'rust', sh: 'shellscript', bash: 'shellscript', shell: 'shellscript', ps1: 'powershell',
+  cs: 'csharp', yml: 'yaml', md: 'markdown', kt: 'kotlin', 'c++': 'cpp',
+};
+
+function normalizeLanguage(tag: string | undefined): string {
+  if (!tag) {
+    return 'plaintext';
+  }
+  const lower = tag.toLowerCase();
+  return LANGUAGE_ALIASES[lower] ?? lower;
+}
+
