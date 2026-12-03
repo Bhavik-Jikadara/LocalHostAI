@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { getConfiguredEndpoints, getSettings } from '../config/settings';
 import { OpenAiCompatibleClient } from '../provider/openAiCompatibleClient';
 import type { ExtensionServices } from '../services/llmSession';
+import { reportEvent } from '../usage/usageStats';
 import { isSensitiveFileName } from '../utils/sensitive';
 import {
   buildNextEditMessages,
@@ -68,7 +69,7 @@ export class NextEditController implements vscode.Disposable {
         const cfg = vscode.workspace.getConfiguration('localhostAI');
         const next = !cfg.get<boolean>('nextEdit.enabled', false);
         await cfg.update('nextEdit.enabled', next, vscode.ConfigurationTarget.Global);
-        vscode.window.setStatusBarMessage(`LocalHost AI: next-edit suggestions ${next ? 'on' : 'off'}`, 3000);
+        vscode.window.setStatusBarMessage(vscode.l10n.t('LocalHost AI: next-edit suggestions {0}', next ? 'on' : 'off'), 3000);
         if (!next) {
           this.clear();
         }
@@ -274,6 +275,7 @@ export class NextEditController implements vscode.Disposable {
     try {
       const ok = await s.editor.edit((b) => b.replace(range, text));
       if (ok) {
+        reportEvent('nextEditAccepted');
         const lastLine = Math.min(doc.lineCount - 1, hunk.startLine + Math.max(0, hunk.newLines.length - 1));
         const pos = new vscode.Position(lastLine, doc.lineAt(lastLine).text.length);
         s.editor.selection = new vscode.Selection(pos, pos);

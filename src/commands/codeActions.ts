@@ -40,7 +40,7 @@ const MAX_FIX_SYMBOL_LINES = 120;
 function requireEditor(): vscode.TextEditor | undefined {
   const editor = vscode.window.activeTextEditor;
   if (!editor) {
-    vscode.window.showInformationMessage('Open a file in the editor first.');
+    vscode.window.showInformationMessage(vscode.l10n.t('Open a file in the editor first.'));
   }
   return editor;
 }
@@ -80,7 +80,7 @@ export async function runExplain(services: ExtensionServices): Promise<void> {
   const doc = editor.document;
   const code = editor.selection.isEmpty ? doc.getText() : doc.getText(editor.selection);
   if (!code.trim()) {
-    vscode.window.showInformationMessage('There is no code to explain.');
+    vscode.window.showInformationMessage(vscode.l10n.t('There is no code to explain.'));
     return;
   }
   const messages = buildMessages(resolved, buildExplainPrompt(doc.languageId, code));
@@ -147,19 +147,19 @@ export async function runEditAction(
         );
       if (atCursor.length === 0) {
         vscode.window.showInformationMessage(
-          'No problems at the cursor. Select code to fix, or place the cursor on an error.'
+          vscode.l10n.t('No problems at the cursor. Select code to fix, or place the cursor on an error.')
         );
         return;
       }
       range = atCursor.map((d) => d.range).reduce((a, b) => a.union(b));
     } else {
-      vscode.window.showInformationMessage('Select some code first to run this LocalHost AI action.');
+      vscode.window.showInformationMessage(vscode.l10n.t('Select some code first to run this LocalHost AI action.'));
       return;
     }
   }
 
   if (document.uri.scheme !== 'file' && document.uri.scheme !== 'untitled') {
-    vscode.window.showInformationMessage('LocalHost AI can only edit files on disk or untitled files.');
+    vscode.window.showInformationMessage(vscode.l10n.t('LocalHost AI can only edit files on disk or untitled files.'));
     return;
   }
 
@@ -229,7 +229,7 @@ export async function runGenerateTests(services: ExtensionServices): Promise<voi
   const doc = editor.document;
   const code = editor.selection.isEmpty ? doc.getText() : doc.getText(editor.selection);
   if (!code.trim()) {
-    vscode.window.showInformationMessage('There is no code to test.');
+    vscode.window.showInformationMessage(vscode.l10n.t('There is no code to test.'));
     return;
   }
 

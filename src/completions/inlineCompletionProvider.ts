@@ -147,9 +147,10 @@ export class LocalHostInlineCompletionProvider
         return undefined;
       }
 
-      return new vscode.InlineCompletionList([
-        new vscode.InlineCompletionItem(cleaned, new vscode.Range(position, position)),
-      ]);
+      const item = new vscode.InlineCompletionItem(cleaned, new vscode.Range(position, position));
+      // Runs when the user accepts the suggestion (local usage statistics only).
+      item.command = { title: 'Accepted', command: 'localhostAI.usage.inlineAccepted', arguments: [cleaned.length] };
+      return new vscode.InlineCompletionList([item]);
     } catch (err) {
       // Inline completions must fail silently in the editor UI and log diagnostics only.
       this.logger.debug(

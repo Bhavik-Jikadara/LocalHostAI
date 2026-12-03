@@ -43,7 +43,7 @@ export function registerChatActionCommand(): vscode.Disposable {
   return vscode.commands.registerCommand(RUN_CHAT_ACTION_COMMAND, async (id: unknown) => {
     const action = typeof id === 'string' ? pending.get(id) : undefined;
     if (!action) {
-      vscode.window.showInformationMessage('This LocalHost AI action has expired. Ask again to regenerate it.');
+      vscode.window.showInformationMessage(vscode.l10n.t('This LocalHost AI action has expired. Ask again to regenerate it.'));
       return;
     }
 
@@ -73,7 +73,7 @@ export function registerChatActionCommand(): vscode.Disposable {
         const api = await getGitApi();
         const repo = api?.getRepository(action.repoRoot);
         if (!repo) {
-          vscode.window.showWarningMessage('LocalHost AI: The Git repository is no longer available.');
+          vscode.window.showWarningMessage(vscode.l10n.t('LocalHost AI: The Git repository is no longer available.'));
           return;
         }
         repo.inputBox.value = action.message;

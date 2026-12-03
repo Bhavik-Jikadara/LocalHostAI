@@ -50,7 +50,7 @@ async function checkServersCommand(
   const statuses = await vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
-      title: 'LocalHost AI: Checking local LLM servers...',
+      title: vscode.l10n.t('LocalHost AI: Checking local LLM servers...'),
       cancellable: false,
     },
     () => discovery.refreshServers()
@@ -65,7 +65,7 @@ async function checkServersCommand(
       .join(' | ');
     logger.warn(`Server check found no running servers. ${summary}`);
     const action = await vscode.window.showWarningMessage(
-      'No local LLM servers detected. Start Ollama (port 11434) or LM Studio (port 1234).',
+      vscode.l10n.t('No local LLM servers detected. Start Ollama (port 11434) or LM Studio (port 1234).'),
       'Open Settings',
       'Show Log'
     );
@@ -82,7 +82,7 @@ async function checkServersCommand(
   );
   if (totalModels === 0) {
     const choice = await vscode.window.showWarningMessage(
-      `Connected (${parts.join(', ')}), but no models were found. Pull or load a model first.`,
+      vscode.l10n.t('Connected ({0}), but no models were found. Pull or load a model first.', parts.join(', ')),
       'Show Log'
     );
     if (choice === 'Show Log') {
@@ -92,7 +92,7 @@ async function checkServersCommand(
   }
 
   const action = await vscode.window.showInformationMessage(
-    `LocalHost AI online — ${parts.join(', ')}.`,
+    vscode.l10n.t('LocalHost AI online — {0}.', parts.join(', ')),
     'Select Model'
   );
   if (action === 'Select Model') {
@@ -106,7 +106,7 @@ async function toggleInlineCompletions(): Promise<void> {
   const next = !current;
   await cfg.update('inlineCompletions.enabled', next, vscode.ConfigurationTarget.Global);
   vscode.window.showInformationMessage(
-    `LocalHost AI inline completions ${next ? 'enabled' : 'disabled'}.`
+    vscode.l10n.t('LocalHost AI inline completions {0}.', next ? 'enabled' : 'disabled')
   );
 }
 
@@ -132,7 +132,7 @@ const AGENTS_TEMPLATE = [
 async function createProjectRules(): Promise<void> {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) {
-    void vscode.window.showInformationMessage('Open a folder first; project rules live in its AGENTS.md.');
+    void vscode.window.showInformationMessage(vscode.l10n.t('Open a folder first; project rules live in its AGENTS.md.'));
     return;
   }
   const uri = vscode.Uri.joinPath(folder.uri, 'AGENTS.md');

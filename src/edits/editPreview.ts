@@ -1,5 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { reportEvent } from '../usage/usageStats';
 import { relocateSnippet } from './relocate';
 
 export const PROPOSAL_SCHEME = 'localhostai-proposal';
@@ -115,7 +116,7 @@ export async function applyEditWithPreview(edit: ProposedEdit): Promise<boolean>
   };
   const notFound = (): false => {
     vscode.window.showWarningMessage(
-      'The file changed while LocalHost AI was working and the original code is no longer there, so the edit was not applied. Run the action again.'
+      vscode.l10n.t('The file changed while LocalHost AI was working and the original code is no longer there, so the edit was not applied. Run the action again.')
     );
     return false;
   };
@@ -151,7 +152,7 @@ export async function applyEditWithPreview(edit: ProposedEdit): Promise<boolean>
   }
 
   if (document.isClosed) {
-    vscode.window.showWarningMessage('The target document was closed; the edit was not applied.');
+    vscode.window.showWarningMessage(vscode.l10n.t('The target document was closed; the edit was not applied.'));
     return false;
   }
 
@@ -165,13 +166,14 @@ export async function applyEditWithPreview(edit: ProposedEdit): Promise<boolean>
   workspaceEdit.replace(document.uri, target, newText);
   const applied = await vscode.workspace.applyEdit(workspaceEdit);
   if (!applied) {
-    vscode.window.showWarningMessage('Could not apply the generated edit to the document.');
+    vscode.window.showWarningMessage(vscode.l10n.t('Could not apply the generated edit to the document.'));
     return false;
   }
 
   if (edit.preview) {
     await vscode.window.showTextDocument(document, { preserveFocus: false, preview: false });
   }
+  reportEvent('editsApplied');
   return true;
 }
 

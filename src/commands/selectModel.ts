@@ -21,7 +21,7 @@ export async function showModelPicker(
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: 'LocalHost AI: Scanning local LLM servers...',
+        title: vscode.l10n.t('LocalHost AI: Scanning local LLM servers...'),
         cancellable: false,
       },
       async () => {
@@ -35,8 +35,8 @@ export async function showModelPicker(
   const items = buildPickerItems(statuses, modelInfo, active?.providerId, active?.modelId);
 
   const picked = await vscode.window.showQuickPick(items, {
-    title: 'LocalHost AI: Select Local Model',
-    placeHolder: 'Pick a local model from Ollama, LM Studio, or Custom server',
+    title: vscode.l10n.t('LocalHost AI: Select Local Model'),
+    placeHolder: vscode.l10n.t('Pick a local model from Ollama, LM Studio, or Custom server'),
     matchOnDescription: true,
     matchOnDetail: true,
   });
@@ -48,7 +48,7 @@ export async function showModelPicker(
   if (picked.kindType === 'model') {
     await registry.setActiveModel(picked.model);
     vscode.window.setStatusBarMessage(
-      `LocalHost AI: Using ${picked.model.providerLabel} — ${picked.model.id}`,
+      vscode.l10n.t('LocalHost AI: Using {0} — {1}', picked.model.providerLabel, picked.model.id),
       3000
     );
     return;
@@ -59,7 +59,7 @@ export async function showModelPicker(
       await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: 'LocalHost AI: Refreshing models...',
+          title: vscode.l10n.t('LocalHost AI: Refreshing models...'),
           cancellable: false,
         },
         () => discovery.refreshServers()

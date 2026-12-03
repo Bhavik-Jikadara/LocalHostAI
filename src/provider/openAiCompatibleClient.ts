@@ -12,6 +12,7 @@ import type {
   TokenUsage,
 } from './types';
 import type { Logger } from '../utils/logger';
+import { estimateTokenCount, reportRequest, type RequestKind } from '../usage/usageStats';
 
 interface OpenAiModelsResponse {
   data?: Array<{ id?: string }>;
@@ -109,6 +110,24 @@ export class OpenAiCompatibleClient {
    * when `tools` were offered.
    */
   public async streamChat(
+    request: ChatCompletionRequest,
+    callbacks: StreamCallbacks
+  ): Promise<ChatStreamResult> {
+    return this.measured(
+      'chat',
+      request.model,
+      () => this.streamChatInner(request, callbacks),
+      (result) => ({
+        promptTokens:
+          result.usage?.promptTokens ??
+          request.messages.reduce((n, m) => n + estimateTokenCount(m.content) + (m.images?.length ?? 0) * 768, 0),
+        completionTokens: result.usage?.completionTokens ?? estimateTokenCount(result.content),
+        estimated: !result.usage,
+      })
+    );
+  }
+
+  private async streamChatInner(
     request: ChatCompletionRequest,
     callbacks: StreamCallbacks
   ): Promise<ChatStreamResult> {
@@ -221,6 +240,19 @@ export class OpenAiCompatibleClient {
    * Used by the inline completion provider for low-latency cursor completions.
    */
   public async completeFim(request: CompletionRequest): Promise<string> {
+    return this.measured(
+      'completion',
+      request.model,
+      () => this.completeFimInner(request),
+      (text) => ({
+        promptTokens: estimateTokenCount(request.prompt + (request.suffix ?? '')),
+        completionTokens: estimateTokenCount(text),
+        estimated: true,
+      })
+    );
+  }
+
+  private async completeFimInner(request: CompletionRequest): Promise<string> {
     const baseUrl = normalizeBaseUrl(this.endpoint.baseUrl);
     const url = `${baseUrl}/completions`;
     const timeoutMs = request.timeoutMs ?? 15000;
@@ -276,6 +308,19 @@ export class OpenAiCompatibleClient {
     inputs: readonly string[],
     options?: { signal?: AbortSignal; timeoutMs?: number }
   ): Promise<number[][]> {
+    return this.measured(
+      'embedding',
+      model,
+      () => this.embedInner(model, inputs, options),
+      () => ({ promptTokens: inputs.reduce((n, t) => n + estimateTokenCount(t), 0), completionTokens: 0, estimated: true })
+    );
+  }
+
+  private async embedInner(
+    model: string,
+    inputs: readonly string[],
+    options?: { signal?: AbortSignal; timeoutMs?: number }
+  ): Promise<number[][]> {
     const baseUrl = normalizeBaseUrl(this.endpoint.baseUrl);
     const url = `${baseUrl}/embeddings`;
     return this.runWithTimeout(
@@ -317,6 +362,27 @@ export class OpenAiCompatibleClient {
         return vectors;
       }
     );
+  }
+
+  /** Runs a request and reports it to the local usage statistics (never sent anywhere). */
+  private async measured<T>(
+    kind: RequestKind,
+    model: string,
+    run: () => Promise<T>,
+    tokens: (result: T) => { promptTokens: number; completionTokens: number; estimated: boolean }
+  ): Promise<T> {
+    const started = Date.now();
+    const label = `${this.endpoint.label}: ${model}`;
+    try {
+      const result = await run();
+      reportRequest({ kind, model: label, ...tokens(result), durationMs: Date.now() - started, ok: true });
+      return result;
+    } catch (err) {
+      if (!(err instanceof LocalHostAiError && err.code === 'ABORTED')) {
+        reportRequest({ kind, model: label, promptTokens: 0, completionTokens: 0, estimated: true, durationMs: Date.now() - started, ok: false });
+      }
+      throw err;
+    }
   }
 
   private buildHeaders(): Record<string, string> {

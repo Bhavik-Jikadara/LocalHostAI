@@ -34,9 +34,22 @@ suite('LocalHost AI Integration Test Suite', () => {
       'localhostAI.showOutput',
     ];
 
-    for (const cmd of expectedCommands) {
+    // Every command the manifest contributes must be registered, so menus never show a dead entry.
+    const manifestCommands = (
+      (ext.packageJSON as { contributes?: { commands?: Array<{ command: string }> } }).contributes?.commands ?? []
+    ).map((c) => c.command);
+    assert.ok(manifestCommands.length >= expectedCommands.length);
+    for (const cmd of new Set([...expectedCommands, ...manifestCommands])) {
       assert.ok(registered.includes(cmd), `Command ${cmd} should be registered`);
     }
+  });
+
+  test('v1.0 settings have safe defaults', () => {
+    const config = vscode.workspace.getConfiguration('localhostAI');
+    assert.strictEqual(config.get('mcp.enabled'), true);
+    assert.deepStrictEqual(config.get('mcp.servers'), {});
+    assert.strictEqual(config.get('agent.runInTerminal'), true);
+    assert.strictEqual(config.get('usageStats.enabled'), true);
   });
 
   test('Default settings keep inline completions off and default URLs configured', () => {

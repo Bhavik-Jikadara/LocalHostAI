@@ -18,6 +18,7 @@ import { findCustomPrompt, renderCustomPrompt } from '../commands/customPrompts'
 import { extractCodebaseQuery } from '../codebase/chunker';
 import { rankMentionPaths } from '../codebase/mentions';
 import { CodebaseIndexManager } from '../codebase/codebaseIndex';
+import { McpManager } from '../mcp/mcpManager';
 import { getSettings, resolveModelParameters } from '../config/settings';
 import { collectEditorContext, isSensitiveFileName } from '../context/contextBuilder';
 import {
@@ -105,6 +106,7 @@ export class ChatEngine implements vscode.Disposable {
   public readonly store: ConversationStore;
   public readonly checkpoints: CheckpointStore;
   public readonly codebase: CodebaseIndexManager;
+  public readonly mcp: McpManager;
   private readonly sessions = new Set<ChatSession>();
   private readonly disposables: vscode.Disposable[] = [];
   private lastEditor: vscode.TextEditor | undefined = vscode.window.activeTextEditor;
@@ -114,6 +116,7 @@ export class ChatEngine implements vscode.Disposable {
     this.store = new ConversationStore(services.context.workspaceState);
     this.checkpoints = new CheckpointStore(services.context.storageUri, services.logger);
     this.codebase = new CodebaseIndexManager(services);
+    this.mcp = new McpManager(services.logger, String(services.context.extension?.packageJSON?.version ?? '0.0.0'));
     this.disposables.push(
       vscode.window.onDidChangeActiveTextEditor((editor) => {
         if (editor && isChatTarget(editor)) {
@@ -208,6 +211,7 @@ export class ChatEngine implements vscode.Disposable {
     this.disposables.forEach((d) => d.dispose());
     this.store.dispose();
     this.codebase.dispose();
+    this.mcp.dispose();
   }
 
   private broadcastState(): void {
@@ -295,7 +299,7 @@ export class ChatSession implements vscode.Disposable {
   public attachSelection(): void {
     const editor = this.engine.targetEditor();
     if (!editor) {
-      void vscode.window.showInformationMessage('Open a file in the editor first.');
+      void vscode.window.showInformationMessage(vscode.l10n.t('Open a file in the editor first.'));
       return;
     }
     const doc = editor.document;
@@ -812,9 +816,11 @@ export class ChatSession implements vscode.Disposable {
     const turn: ChatMessage[] = [];
     const client = new OpenAiCompatibleClient(resolved.endpoint, this.engine.services.logger);
 
-    const agentTools = (await this.engine.codebase.get(folder).isAvailable())
-      ? [...AGENT_TOOLS, CODEBASE_SEARCH_TOOL]
-      : AGENT_TOOLS;
+    const agentTools = [
+      ...AGENT_TOOLS,
+      ...((await this.engine.codebase.get(folder).isAvailable()) ? [CODEBASE_SEARCH_TOOL] : []),
+      ...(await this.engine.mcp.agentTools()),
+    ];
     let finished = false;
     for (let step = 0; step < settings.maxSteps; step++) {
       const messages = fitAgentMessages([...base, ...turn], currentUserIndex, budget);
@@ -873,7 +879,7 @@ export class ChatSession implements vscode.Disposable {
         const tool: UiToolCall = {
           id: newId('t'),
           name: call.function.name,
-          title: describeToolCall(call.function.name, call.function.arguments),
+          title: this.engine.mcp.describe(call.function.name) ?? describeToolCall(call.function.name, call.function.arguments),
           status: 'running',
         };
         const part: UiPart = { kind: 'tool', tool };
@@ -887,6 +893,12 @@ export class ChatSession implements vscode.Disposable {
           approve: (request) => this.requestApproval(assistant, tool, request),
           beforeChange: (uri) => recorder.capture(uri),
           searchCodebase: (query, s) => this.engine.searchCodebase(folder, query, s),
+          callExternalTool: (name, rawArgs) =>
+            this.engine.mcp.call(name, rawArgs, {
+              signal,
+              approve: (request) => this.requestApproval(assistant, tool, request),
+              timeoutMs: settings.commandTimeoutMs,
+            }),
         });
 
         tool.status = outcome.isError
@@ -1053,7 +1065,7 @@ export class ChatSession implements vscode.Disposable {
     const later = ids.length > 1 ? ` and ${ids.length - 1} later agent turn(s)` : '';
     const list = files.slice(0, 12).join('\n') + (files.length > 12 ? `\n… and ${files.length - 12} more` : '');
     const choice = await vscode.window.showWarningMessage(
-      `Undo the changes from this agent turn${later}?`,
+      vscode.l10n.t('Undo the changes from this agent turn{0}?', later),
       { modal: true, detail: `These files go back to how they were before:\n${list}` },
       'Undo Changes'
     );
@@ -1072,15 +1084,15 @@ export class ChatSession implements vscode.Disposable {
     await this.engine.store.save(this.conversation);
     this.postState();
     if (failed.length > 0) {
-      void vscode.window.showWarningMessage(`LocalHost AI could not restore: ${failed.join(', ')}. See the log for details.`);
+      void vscode.window.showWarningMessage(vscode.l10n.t('LocalHost AI could not restore: {0}. See the log for details.', failed.join(', ')));
     } else {
-      vscode.window.setStatusBarMessage(`LocalHost AI: restored ${files.length} file(s)`, 4000);
+      vscode.window.setStatusBarMessage(vscode.l10n.t('LocalHost AI: restored {0} file(s)', files.length), 4000);
     }
   }
 
   private async exportChat(): Promise<void> {
     if (this.conversation.messages.length === 0) {
-      void vscode.window.showInformationMessage('This chat is empty.');
+      void vscode.window.showInformationMessage(vscode.l10n.t('This chat is empty.'));
       return;
     }
     const doc = await vscode.workspace.openTextDocument({
@@ -1283,8 +1295,8 @@ export class ChatSession implements vscode.Disposable {
       })
       .sort((a, b) => a.description.localeCompare(b.description));
     const picked = await vscode.window.showQuickPick(items, {
-      title: 'LocalHost AI: Attach files to chat',
-      placeHolder: 'Search workspace files',
+      title: vscode.l10n.t('LocalHost AI: Attach files to chat'),
+      placeHolder: vscode.l10n.t('Search workspace files'),
       matchOnDescription: true,
       canPickMany: true,
     });
@@ -1325,7 +1337,7 @@ export class ChatSession implements vscode.Disposable {
       const stat = await vscode.workspace.fs.stat(uri);
       if (stat.size > MAX_IMAGE_BYTES) {
         void vscode.window.showWarningMessage(
-          `LocalHost AI: ${rel} is larger than ${MAX_IMAGE_BYTES / 1048576} MB, so it was not attached.`
+          vscode.l10n.t('LocalHost AI: {0} is larger than {1} MB, so it was not attached.', rel, MAX_IMAGE_BYTES / 1048576)
         );
         return;
       }
@@ -1340,11 +1352,11 @@ export class ChatSession implements vscode.Disposable {
   private attachImage(dataUrl: string, name: string, thumb?: string): void {
     const checked = validateImageDataUrl(dataUrl);
     if ('error' in checked) {
-      void vscode.window.showWarningMessage(`LocalHost AI: ${checked.error}`);
+      void vscode.window.showWarningMessage(vscode.l10n.t('LocalHost AI: {0}', checked.error));
       return;
     }
     if (this.attachments.filter((a) => a.image).length >= MAX_IMAGES_PER_MESSAGE) {
-      void vscode.window.showWarningMessage(`LocalHost AI: at most ${MAX_IMAGES_PER_MESSAGE} images per message.`);
+      void vscode.window.showWarningMessage(vscode.l10n.t('LocalHost AI: at most {0} images per message.', MAX_IMAGES_PER_MESSAGE));
       return;
     }
     // Only keep small previews (they are saved with the conversation); the webview makes them.
@@ -1491,7 +1503,7 @@ export class ChatSession implements vscode.Disposable {
   private async runCodeAction(action: CodeActionType, code: string, language?: string): Promise<void> {
     if (action === 'copy') {
       await vscode.env.clipboard.writeText(code);
-      vscode.window.setStatusBarMessage('LocalHost AI: Copied code to clipboard', 2000);
+      vscode.window.setStatusBarMessage(vscode.l10n.t('LocalHost AI: Copied code to clipboard'), 2000);
       return;
     }
     if (action === 'newFile') {
@@ -1502,7 +1514,7 @@ export class ChatSession implements vscode.Disposable {
 
     const editor = this.engine.targetEditor();
     if (!editor) {
-      void vscode.window.showInformationMessage('Open a file in the editor first.');
+      void vscode.window.showInformationMessage(vscode.l10n.t('Open a file in the editor first.'));
       return;
     }
     if (action === 'insert') {

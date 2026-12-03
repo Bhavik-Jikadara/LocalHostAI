@@ -59,7 +59,7 @@ export async function pickRepository(
   }
   const picked = await vscode.window.showQuickPick(
     api.repositories.map((repo) => ({ label: vscode.workspace.asRelativePath(repo.rootUri), repo })),
-    { title: 'LocalHost AI: Choose a repository' }
+    { title: vscode.l10n.t('LocalHost AI: Choose a repository') }
   );
   return picked?.repo;
 }

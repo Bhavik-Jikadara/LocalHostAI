@@ -44,7 +44,7 @@ async function pullModel(services: ExtensionServices, preset?: string): Promise<
   const endpoint = endpointFor('ollama');
   if (!endpoint) {
     void vscode.window.showWarningMessage(
-      'Pulling models needs Ollama. Set localhostAI.ollamaUrl, or download models in LM Studio.'
+      vscode.l10n.t('Pulling models needs Ollama. Set localhostAI.ollamaUrl, or download models in LM Studio.')
     );
     return;
   }
@@ -63,8 +63,8 @@ async function pullModel(services: ExtensionServices, preset?: string): Promise<
       })),
     ];
     const picked = await vscode.window.showQuickPick(items, {
-      title: 'LocalHost AI: Pull Model (Ollama)',
-      placeHolder: 'Choose a model to download',
+      title: vscode.l10n.t('LocalHost AI: Pull Model (Ollama)'),
+      placeHolder: vscode.l10n.t('Choose a model to download'),
       matchOnDetail: true,
     });
     if (!picked) {
@@ -74,8 +74,8 @@ async function pullModel(services: ExtensionServices, preset?: string): Promise<
     if (!name) {
       name = (
         await vscode.window.showInputBox({
-          title: 'LocalHost AI: Pull Model (Ollama)',
-          prompt: 'Model name, e.g. qwen2.5-coder:7b',
+          title: vscode.l10n.t('LocalHost AI: Pull Model (Ollama)'),
+          prompt: vscode.l10n.t('Model name, e.g. qwen2.5-coder:7b'),
           validateInput: (v) => (isValidModelName(v.trim()) ? undefined : 'Use a name like qwen2.5-coder:7b'),
         })
       )?.trim();
@@ -88,7 +88,7 @@ async function pullModel(services: ExtensionServices, preset?: string): Promise<
 
   try {
     await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `Pulling ${modelName}`, cancellable: true },
+      { location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Pulling {0}', modelName), cancellable: true },
       async (progress, token) => {
         const controller = new AbortController();
         const sub = token.onCancellationRequested(() => controller.abort());
@@ -118,7 +118,7 @@ async function pullModel(services: ExtensionServices, preset?: string): Promise<
       return;
     }
     services.logger.error(`Pulling ${modelName} failed`, err);
-    void vscode.window.showErrorMessage(`LocalHost AI: ${err instanceof Error ? err.message : String(err)}`);
+    void vscode.window.showErrorMessage(vscode.l10n.t('LocalHost AI: {0}', err instanceof Error ? err.message : String(err)));
     return;
   }
 
@@ -126,12 +126,12 @@ async function pullModel(services: ExtensionServices, preset?: string): Promise<
   const model = findModel(services, 'ollama', modelName);
   const caps = model && services.modelInfo.getCapabilities(model.providerId, model.id);
   if (model && caps?.chat) {
-    const use = await vscode.window.showInformationMessage(`LocalHost AI: ${modelName} is ready.`, 'Use It');
+    const use = await vscode.window.showInformationMessage(vscode.l10n.t('LocalHost AI: {0} is ready.', modelName), 'Use It');
     if (use) {
       await services.registry.setActiveModel(model);
     }
   } else {
-    void vscode.window.showInformationMessage(`LocalHost AI: ${modelName} is ready.`);
+    void vscode.window.showInformationMessage(vscode.l10n.t('LocalHost AI: {0} is ready.', modelName));
   }
 }
 
@@ -149,7 +149,7 @@ async function pickModel(
     .getAllModels()
     .filter((m) => filter(m, Boolean(services.modelInfo.getCapabilities(m.providerId, m.id).loaded)));
   if (models.length === 0) {
-    void vscode.window.showInformationMessage(`LocalHost AI: no models to ${title.toLowerCase()}.`);
+    void vscode.window.showInformationMessage(vscode.l10n.t('LocalHost AI: no models to {0}.', title.toLowerCase()));
     return undefined;
   }
   const picked = await vscode.window.showQuickPick(
@@ -161,7 +161,7 @@ async function pickModel(
         model: m,
       };
     }),
-    { title: `LocalHost AI: ${title} Model` }
+    { title: vscode.l10n.t('LocalHost AI: {0} Model', title) }
   );
   return picked?.model;
 }
@@ -180,7 +180,7 @@ async function loadModel(services: ExtensionServices, key?: string): Promise<voi
   }
   try {
     await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `Loading ${model.id}…` },
+      { location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Loading {0}…', model.id) },
       async () => {
         if (model.providerId === 'ollama') {
           await loadOllamaModel(endpoint.baseUrl, model.id);
@@ -194,10 +194,10 @@ async function loadModel(services: ExtensionServices, key?: string): Promise<voi
       }
     );
     await services.modelInfo.refreshEndpoint(endpoint);
-    vscode.window.setStatusBarMessage(`LocalHost AI: ${model.id} is loaded`, 3000);
+    vscode.window.setStatusBarMessage(vscode.l10n.t('LocalHost AI: {0} is loaded', model.id), 3000);
   } catch (err) {
     services.logger.error(`Loading ${model.id} failed`, err);
-    void vscode.window.showErrorMessage(`LocalHost AI: ${err instanceof Error ? err.message : String(err)}`);
+    void vscode.window.showErrorMessage(vscode.l10n.t('LocalHost AI: {0}', err instanceof Error ? err.message : String(err)));
   }
 }
 
@@ -210,7 +210,7 @@ async function unloadModel(services: ExtensionServices, key?: string): Promise<v
     return;
   }
   if (model.providerId !== 'ollama') {
-    void vscode.window.showInformationMessage(`Unload ${model.id} in ${model.providerLabel} (it frees idle models on its own).`);
+    void vscode.window.showInformationMessage(vscode.l10n.t('Unload {0} in {1} (it frees idle models on its own).', model.id, model.providerLabel));
     return;
   }
   const endpoint = endpointFor('ollama');
@@ -220,9 +220,9 @@ async function unloadModel(services: ExtensionServices, key?: string): Promise<v
   try {
     await unloadOllamaModel(endpoint.baseUrl, model.id);
     await services.modelInfo.refreshEndpoint(endpoint);
-    vscode.window.setStatusBarMessage(`LocalHost AI: ${model.id} unloaded`, 3000);
+    vscode.window.setStatusBarMessage(vscode.l10n.t('LocalHost AI: {0} unloaded', model.id), 3000);
   } catch (err) {
     services.logger.error(`Unloading ${model.id} failed`, err);
-    void vscode.window.showErrorMessage(`LocalHost AI: ${err instanceof Error ? err.message : String(err)}`);
+    void vscode.window.showErrorMessage(vscode.l10n.t('LocalHost AI: {0}', err instanceof Error ? err.message : String(err)));
   }
 }

@@ -28,7 +28,7 @@ export async function renderCustomPrompt(
   let userInput = input ?? '';
   if (input === undefined && templateUsesVariable(prompt.prompt, 'input')) {
     const answer = await vscode.window.showInputBox({
-      title: `LocalHost AI: ${prompt.name}`,
+      title: vscode.l10n.t('LocalHost AI: {0}', prompt.name),
       prompt: prompt.description ?? 'Input for this prompt',
       ignoreFocusOut: true,
     });
@@ -69,7 +69,7 @@ export async function runCustomPromptCommand(services: ExtensionServices): Promi
   items.push({ label: '$(gear) Edit custom prompts in settings...', alwaysShow: true });
 
   const picked = await vscode.window.showQuickPick(items, {
-    title: 'LocalHost AI: Run Custom Prompt',
+    title: vscode.l10n.t('LocalHost AI: Run Custom Prompt'),
     placeHolder: prompts.length > 0 ? 'Pick a prompt' : 'No custom prompts yet — add some in settings',
     matchOnDetail: true,
   });
@@ -88,7 +88,7 @@ export async function runCustomPromptCommand(services: ExtensionServices): Promi
 async function runCustomPrompt(services: ExtensionServices, prompt: CustomPrompt): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (prompt.mode === 'replace' && (!editor || editor.selection.isEmpty)) {
-    vscode.window.showInformationMessage(`"${prompt.name}" replaces the selection — select some code first.`);
+    vscode.window.showInformationMessage(vscode.l10n.t('"{0}" replaces the selection — select some code first.', prompt.name));
     return;
   }
 
