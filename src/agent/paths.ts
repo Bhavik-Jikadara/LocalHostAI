@@ -7,27 +7,47 @@ import * as path from 'path';
  * This module must not import `vscode` so it can be unit tested in plain Node.
  */
 export function resolveWorkspacePath(root: string, input: string): string {
+  return resolveWorkspacePathWith(path, root, input);
+}
+
+/**
+ * {@link resolveWorkspacePath} with explicit path rules, so tests can check POSIX and Windows
+ * behaviour on any machine.
+ */
+export function resolveWorkspacePathWith(p: typeof path.posix, root: string, input: string): string {
   const cleaned = String(input ?? '').trim().replace(/^["'`]|["'`]$/g, '');
   if (!cleaned) {
     throw new Error('A file path is required.');
   }
   const inside = (candidate: string): boolean => {
-    const relative = path.relative(root, candidate);
-    return !relative.startsWith('..') && !path.isAbsolute(relative);
+    const relative = p.relative(root, candidate);
+    return !relative.startsWith('..') && !p.isAbsolute(relative);
   };
-  const resolved = path.resolve(root, cleaned);
+  const resolved = p.resolve(root, cleaned);
   if (inside(resolved)) {
     return resolved;
   }
   // Models often write workspace paths with a leading slash ("/src/app.ts"); treat those as
-  // workspace-relative. The result is still confined to the workspace.
-  if (/^[\\/]/.test(cleaned) && !/^[\\/]{2}/.test(cleaned)) {
-    const rooted = path.resolve(root, cleaned.replace(/^[\\/]+/, ''));
+  // workspace-relative. The result is still confined to the workspace. A path that starts with
+  // the same folder as the workspace itself ("/home/…" for a workspace in /home) is a real
+  // absolute path, so it is refused rather than silently re-rooted.
+  if (/^[\\/]/.test(cleaned) && !/^[\\/]{2}/.test(cleaned) && !sharesFirstFolder(p, root, cleaned)) {
+    const rooted = p.resolve(root, cleaned.replace(/^[\\/]+/, ''));
     if (inside(rooted)) {
       return rooted;
     }
   }
   throw new Error(`Path "${cleaned}" is outside the workspace folder; only workspace files can be used.`);
+}
+
+function sharesFirstFolder(p: typeof path.posix, root: string, input: string): boolean {
+  const first = (s: string): string | undefined => s.split(/[\\/]+/).find(Boolean);
+  const rootFirst = first(root.slice(p.parse(root).root.length));
+  const inputFirst = first(input);
+  if (!rootFirst || !inputFirst) {
+    return false;
+  }
+  return p === path.win32 ? rootFirst.toLowerCase() === inputFirst.toLowerCase() : rootFirst === inputFirst;
 }
 
 /** Workspace-relative display path with forward slashes. */
