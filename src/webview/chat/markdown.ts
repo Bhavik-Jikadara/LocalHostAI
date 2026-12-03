@@ -23,6 +23,9 @@ function highlight(code: string, lang: string | undefined): string {
   }
 }
 
+/** Off while rendering the unfinished end of a streaming reply: it is re-rendered every frame. */
+let highlightCode = true;
+
 function codeBlockHtml(code: string, lang: string | undefined, options: { actions: boolean }): string {
   const label = lang || 'text';
   const actions = options.actions
@@ -36,7 +39,7 @@ function codeBlockHtml(code: string, lang: string | undefined, options: { action
   return (
     `<div class="code-block" data-lang="${escapeHtml(lang ?? '')}">` +
     `<div class="code-head"><span class="code-lang">${escapeHtml(label)}</span>${actions}</div>` +
-    `<pre><code class="hljs">${highlight(code, lang)}</code></pre></div>`
+    `<pre><code class="hljs">${highlightCode ? highlight(code, lang) : escapeHtml(code)}</code></pre></div>`
   );
 }
 
@@ -62,7 +65,16 @@ const PURIFY_CONFIG = {
 /**
  * Renders model Markdown to sanitized HTML. `<think>` reasoning blocks become collapsible sections.
  */
-export function renderMarkdown(source: string, streaming: boolean): string {
+export function renderMarkdown(source: string, streaming: boolean, options: { highlight?: boolean } = {}): string {
+  highlightCode = options.highlight ?? true;
+  try {
+    return renderMarkdownInner(source, streaming);
+  } finally {
+    highlightCode = true;
+  }
+}
+
+function renderMarkdownInner(source: string, streaming: boolean): string {
   const segments: string[] = [];
   const pattern = /<think>([\s\S]*?)(<\/think>|$)/g;
   let last = 0;

@@ -281,7 +281,7 @@ LocalHost AI asks each server what every model can do: Ollama's `/api/show` capa
 - **Answers ignore earlier context:** the model's loaded context window is smaller than the conversation. Start a new chat, or raise Ollama's context (`OLLAMA_CONTEXT_LENGTH`).
 - **Not enough memory:** the server could not load the model. Pick a smaller model or a lower quantization.
 - **`@codebase` says no embedding model:** run `ollama pull nomic-embed-text` (or load an embedding model in LM Studio), then **LocalHost AI: Index Codebase for @codebase**.
-- **Inspect logs:** Run **LocalHost AI: Show Output Log** to open the `LocalHost AI` output channel.
+- **Inspect logs:** Run **LocalHost AI: Show Output Log** to open the `LocalHost AI` output channel. For more detail, such as MCP server output, choose **Debug** in the channel's log-level menu or run **Developer: Set Log Level…**.
 
 ---
 

@@ -1,3 +1,4 @@
+import { estimateTokens, trimTextToTokens } from '../context/tokenBudget';
 /**
  * Pure text helpers shared by commands, chat, and providers.
  * This module must not import `vscode` so it can be unit tested in plain Node.
@@ -150,4 +151,124 @@ export function splitFirstWord(text: string): { first: string; rest: string } {
  */
 export function stripThinking(text: string): string {
   return text.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, '').replace(/^\s+/, '');
+}
+
+/** An untracked file for a commit-message prompt; no content for binary or secret files. */
+export interface UntrackedFile {
+  path: string;
+  content?: string;
+  truncated?: boolean;
+}
+
+/** Formats untracked files like `git diff` new-file entries. */
+export function formatUntrackedFiles(files: readonly UntrackedFile[]): string {
+  return files
+    .map((f) => {
+      const head = `diff --git a/${f.path} b/${f.path}\nnew file (untracked)\n--- /dev/null\n+++ b/${f.path}`;
+      if (f.content === undefined) {
+        return `${head}\n[contents not shown]`;
+      }
+      const lines = f.content.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+      return `${head}\n${lines.map((l) => `+${l}`).join('\n')}${f.truncated ? '\n[truncated]' : ''}`;
+    })
+    .join('\n');
+}
+
+const FENCE_LANGUAGE_ALIASES: Record<string, string> = {
+  ts: 'typescript',
+  tsx: 'typescriptreact',
+  js: 'javascript',
+  jsx: 'javascriptreact',
+  py: 'python',
+  rb: 'ruby',
+  rs: 'rust',
+  sh: 'shellscript',
+  bash: 'shellscript',
+  zsh: 'shellscript',
+  shell: 'shellscript',
+  ps1: 'powershell',
+  cs: 'csharp',
+  'c#': 'csharp',
+  'c++': 'cpp',
+  kt: 'kotlin',
+  yml: 'yaml',
+  md: 'markdown',
+};
+
+/** VS Code language id for a code fence's language tag (`ts` → `typescript`). */
+export function languageIdForFence(tag: string | undefined): string | undefined {
+  if (!tag) {
+    return undefined;
+  }
+  const lower = tag.toLowerCase();
+  return FENCE_LANGUAGE_ALIASES[lower] ?? lower;
+}
+
+/**
+ * Renders a prompt template, shortening only the code variables (`selection`, `file`) when the
+ * result would exceed `maxTokens`, so the user's own instruction is never cut.
+ * Returns undefined when even the instruction alone does not fit.
+ */
+export function renderPromptTemplateWithin(
+  template: string,
+  variables: PromptTemplateVariables,
+  maxTokens: number
+): string | undefined {
+  const full = renderPromptTemplate(template, variables);
+  if (estimateTokens(full) <= maxTokens) {
+    return full;
+  }
+  const codeKeys = (['selection', 'file'] as const).filter((k) => variables[k] && templateUsesVariable(template, k));
+  const withoutCode = { ...variables };
+  codeKeys.forEach((k) => (withoutCode[k] = ''));
+  const overhead = estimateTokens(renderPromptTemplate(template, withoutCode));
+  const available = maxTokens - overhead - 16 * codeKeys.length;
+  if (codeKeys.length === 0 || available < 64) {
+    return undefined;
+  }
+  const each = Math.floor(available / codeKeys.length);
+  const trimmed = { ...variables };
+  codeKeys.forEach((k) => (trimmed[k] = trimTextToTokens(variables[k], each)));
+  return renderPromptTemplate(template, trimmed);
+}
+
+/**
+ * Where generated tests for `filePath` would conventionally live, next to it, or undefined when
+ * the language keeps tests inside the source file (Rust) or has no convention here.
+ */
+export function suggestTestFilePath(filePath: string, languageId: string): string | undefined {
+  const match = /^(.*?)([^\\/]+?)(\.[^.\\/]+)?$/.exec(filePath);
+  if (!match) {
+    return undefined;
+  }
+  const [, dir, base, ext = ''] = match;
+  if (/\.(test|spec)$/i.test(base) || /^test_/i.test(base) || /_test$/i.test(base) || /Tests?$/.test(base)) {
+    return undefined;
+  }
+  const cap = base.charAt(0).toUpperCase() + base.slice(1);
+  switch (languageId) {
+    case 'typescript':
+    case 'javascript':
+    case 'typescriptreact':
+    case 'javascriptreact':
+    case 'vue':
+    case 'svelte':
+      return `${dir}${base}.test${ext}`;
+    case 'python':
+      return `${dir}test_${base}${ext}`;
+    case 'go':
+      return `${dir}${base}_test${ext}`;
+    case 'ruby':
+      return `${dir}${base}_test${ext}`;
+    case 'java':
+    case 'kotlin':
+    case 'php':
+      return `${dir}${cap}Test${ext}`;
+    case 'csharp':
+      return `${dir}${cap}Tests${ext}`;
+    case 'dart':
+      return `${dir}${base}_test${ext}`;
+    default:
+      return undefined;
+  }
 }

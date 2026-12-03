@@ -21,14 +21,30 @@ export interface PromptAssemblyInput {
   preserveUserPrompt?: boolean;
 }
 
+/** CJK and other wide characters: roughly one token each in common tokenizers. */
+const WIDE_CHARS = /[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/g;
+/** Code and English average a little under 4 characters per token; 3.5 errs on the safe side. */
+const CHARS_PER_TOKEN = 3.5;
+
 /**
- * Fast heuristic token estimator (~4 characters per token) suitable for local 7B tokenizers.
+ * Fast heuristic token estimator for local model tokenizers: about 3.5 characters per token,
+ * and one token per CJK character.
  */
 export function estimateTokens(text: string): number {
   if (!text) {
     return 0;
   }
-  return Math.ceil(text.length / 4);
+  const wide = text.match(WIDE_CHARS)?.length ?? 0;
+  return Math.ceil((text.length - wide) / CHARS_PER_TOKEN + wide);
+}
+
+/** About how many characters of `text` fit in `maxTokens`. */
+export function charsForTokens(text: string, maxTokens: number): number {
+  const tokens = estimateTokens(text);
+  if (tokens <= maxTokens) {
+    return text.length;
+  }
+  return Math.max(0, Math.floor((text.length * maxTokens) / tokens));
 }
 
 /**
@@ -39,10 +55,10 @@ export function trimTextToTokens(text: string, maxTokens: number): string {
     return '';
   }
 
-  const maxChars = maxTokens * 4;
-  if (text.length <= maxChars) {
+  if (estimateTokens(text) <= maxTokens) {
     return text;
   }
+  const maxChars = charsForTokens(text, maxTokens);
 
   const marker = '\n...[truncated to fit context budget]';
   if (maxChars <= marker.length + 16) {

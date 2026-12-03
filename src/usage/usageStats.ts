@@ -4,6 +4,8 @@
  * Must not import `vscode` (unit tested).
  */
 
+import { estimateTokens } from '../context/tokenBudget';
+
 export type RequestKind = 'chat' | 'completion' | 'embedding';
 
 export interface RequestRecord {
@@ -175,7 +177,7 @@ export function summarize(days: readonly DayStats[], rangeDays: number, now = ne
   return summary;
 }
 
-/** Rough token count for text, used when the server reports no usage (≈ 4 characters per token). */
+/** Rough token count for text, used when the server reports no usage. */
 export function estimateTokenCount(text: string): number {
-  return Math.ceil(text.length / 4);
+  return estimateTokens(text);
 }

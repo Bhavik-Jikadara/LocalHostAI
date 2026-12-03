@@ -14,7 +14,7 @@ import {
   type ExtensionServices,
   type ResolvedModel,
 } from '../services/llmSession';
-import { extractFirstCodeBlockInfo, splitFirstWord, stripThinking } from '../utils/text';
+import { extractFirstCodeBlockInfo, languageIdForFence, splitFirstWord, stripThinking } from '../utils/text';
 import { addPendingAction, RUN_CHAT_ACTION_COMMAND } from './pendingActions';
 
 export const CHAT_PARTICIPANT_ID = 'localhostai.chat';
@@ -327,33 +327,8 @@ export function formatSlashCommandPrompt(command: string | undefined, rawPrompt:
   }
 }
 
-const FENCE_LANGUAGE_ALIASES: Record<string, string> = {
-  ts: 'typescript',
-  tsx: 'typescriptreact',
-  js: 'javascript',
-  jsx: 'javascriptreact',
-  py: 'python',
-  rb: 'ruby',
-  rs: 'rust',
-  sh: 'shellscript',
-  bash: 'shellscript',
-  zsh: 'shellscript',
-  shell: 'shellscript',
-  ps1: 'powershell',
-  cs: 'csharp',
-  'c#': 'csharp',
-  'c++': 'cpp',
-  kt: 'kotlin',
-  yml: 'yaml',
-  md: 'markdown',
-};
-
 function normalizeLanguageId(tag: string | undefined): string | undefined {
-  if (!tag) {
-    return undefined;
-  }
-  const lower = tag.toLowerCase();
-  return FENCE_LANGUAGE_ALIASES[lower] ?? lower;
+  return languageIdForFence(tag);
 }
 
 function extractChatHistory(

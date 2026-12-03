@@ -36,7 +36,7 @@ import { OpenAiCompatibleClient } from '../provider/openAiCompatibleClient';
 import type { ChatMessage } from '../provider/types';
 import { getGitApi, pickRepository } from '../services/git';
 import { resolveActiveModel, type ExtensionServices, type ResolvedModel } from '../services/llmSession';
-import { fenceCode, splitFirstWord, stripThinking } from '../utils/text';
+import { fenceCode, languageIdForFence, splitFirstWord, stripThinking } from '../utils/text';
 import {
   modelNoticeFor,
   normalizeStoredError,
@@ -1651,17 +1651,7 @@ function conversationToMarkdown(conversation: Conversation): string {
   return lines.join('\n');
 }
 
-const LANGUAGE_ALIASES: Record<string, string> = {
-  ts: 'typescript', tsx: 'typescriptreact', js: 'javascript', jsx: 'javascriptreact', py: 'python',
-  rb: 'ruby', rs: 'rust', sh: 'shellscript', bash: 'shellscript', shell: 'shellscript', ps1: 'powershell',
-  cs: 'csharp', yml: 'yaml', md: 'markdown', kt: 'kotlin', 'c++': 'cpp',
-};
-
 function normalizeLanguage(tag: string | undefined): string {
-  if (!tag) {
-    return 'plaintext';
-  }
-  const lower = tag.toLowerCase();
-  return LANGUAGE_ALIASES[lower] ?? lower;
+  return languageIdForFence(tag) ?? 'plaintext';
 }
 

@@ -23,7 +23,7 @@ import {
   type ResolvedModel,
 } from '../services/llmSession';
 import { handleExtensionError } from '../ui/errorHandler';
-import { extractCodeFromResponse } from '../utils/text';
+import { extractCodeFromResponse, suggestTestFilePath } from '../utils/text';
 import { detectTestFramework } from './testFramework';
 
 export type CodeActionKind = 'explain' | EditActionKind;
@@ -254,11 +254,36 @@ export async function runGenerateTests(services: ExtensionServices): Promise<voi
     if (!testCode.trim()) {
       throw new LocalHostAiError('HTTP_ERROR', 'The local model returned an empty response.');
     }
-    const testDoc = await vscode.workspace.openTextDocument({ language: doc.languageId, content: testCode });
+    const testDoc = await openTestDocument(doc, testCode);
     await vscode.window.showTextDocument(testDoc, { viewColumn: vscode.ViewColumn.Beside, preview: false });
   } catch (err) {
     await handleExtensionError(err, services.logger);
   }
+}
+
+/**
+ * Opens generated tests as an unsaved file at the conventional path next to the source
+ * (`foo.test.ts`, `test_foo.py`, `foo_test.go`, …), so Save puts them in the right place.
+ * Never touches an existing file: falls back to a plain untitled editor.
+ */
+async function openTestDocument(source: vscode.TextDocument, content: string): Promise<vscode.TextDocument> {
+  const target = source.uri.scheme === 'file' ? suggestTestFilePath(source.uri.fsPath, source.languageId) : undefined;
+  if (target) {
+    const uri = vscode.Uri.file(target);
+    const exists = await vscode.workspace.fs.stat(uri).then(
+      () => true,
+      () => false
+    );
+    if (!exists) {
+      const doc = await vscode.workspace.openTextDocument(uri.with({ scheme: 'untitled' }));
+      const edit = new vscode.WorkspaceEdit();
+      edit.insert(doc.uri, new vscode.Position(0, 0), content);
+      if (await vscode.workspace.applyEdit(edit)) {
+        return doc;
+      }
+    }
+  }
+  return vscode.workspace.openTextDocument({ language: source.languageId, content });
 }
 
 /**

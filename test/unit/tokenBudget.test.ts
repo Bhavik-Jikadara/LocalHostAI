@@ -7,10 +7,13 @@ import {
   trimTextToTokens,
 } from '../../src/context/tokenBudget';
 
-test('estimateTokens approximates 4 characters per token', () => {
+test('estimateTokens counts ~3.5 characters per token and one per CJK character', () => {
   assert.equal(estimateTokens(''), 0);
-  assert.equal(estimateTokens('1234'), 1);
-  assert.equal(estimateTokens('12345'), 2);
+  assert.equal(estimateTokens('123'), 1);
+  assert.equal(estimateTokens('1234567'), 2);
+  assert.equal(estimateTokens('12345678'), 3);
+  assert.equal(estimateTokens('你好世界'), 4);
+  assert.equal(estimateTokens('a你'), 2);
 });
 
 test('trimTextToTokens truncates long text with marker', () => {
