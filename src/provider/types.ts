@@ -56,6 +56,10 @@ export interface ToolDefinition {
 export interface ChatStreamResult {
   content: string;
   toolCalls: ToolCall[];
+  /** finish_reason reported by the server (stop, length, tool_calls, ...). */
+  finishReason?: string;
+  /** True when the server stopped because it hit max_tokens. */
+  truncated?: boolean;
 }
 
 export interface ChatCompletionRequest {

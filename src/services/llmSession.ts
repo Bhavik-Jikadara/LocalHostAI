@@ -5,6 +5,7 @@ import {
   type EffectiveModelParams,
   type ExtensionSettings,
 } from '../config/settings';
+import { LocalHostAiError } from '../provider/errors';
 import { OpenAiCompatibleClient } from '../provider/openAiCompatibleClient';
 import type { ChatMessage, ServerEndpoint } from '../provider/types';
 import type { Logger } from '../utils/logger';
@@ -76,16 +77,27 @@ export interface GenerateOptions {
   maxTokens?: number;
   onToken?: (token: string) => void;
   signal?: AbortSignal;
+  /**
+   * Throw TRUNCATED when the server stops at max_tokens. Use for output that replaces code or
+   * is applied as-is, where a cut-off answer must never be used.
+   */
+  requireComplete?: boolean;
+}
+
+/** Output budget for a reply that must reproduce `inputTokens` of code (plus some slack). */
+export function editOutputTokens(resolved: ResolvedModel, inputTokens: number): number {
+  const wanted = Math.ceil(inputTokens * 1.5) + 256;
+  return Math.max(resolved.params.maxResponseTokens, Math.min(wanted, Math.floor(resolved.params.contextLength / 2)));
 }
 
 /** Streams a chat completion from the resolved model and returns the full text. */
-export function generate(
+export async function generate(
   resolved: ResolvedModel,
   logger: Logger,
   options: GenerateOptions
 ): Promise<string> {
   const client = new OpenAiCompatibleClient(resolved.endpoint, logger);
-  return client.streamChatCompletions(
+  const result = await client.streamChat(
     {
       model: resolved.model.modelId,
       messages: options.messages,
@@ -96,6 +108,14 @@ export function generate(
     },
     { onToken: options.onToken ?? (() => undefined) }
   );
+  if (options.requireComplete && result.truncated) {
+    throw new LocalHostAiError(
+      'TRUNCATED',
+      `The reply from ${resolved.model.modelId} was cut off at the response limit, so it was not applied. ` +
+        'Select less code or raise localhostAI.maxResponseTokens.'
+    );
+  }
+  return result.content;
 }
 
 /**

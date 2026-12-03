@@ -69,6 +69,8 @@ export function collectEditorContext(options?: {
   includeDiagnostics?: boolean;
   /** Editor to use instead of the active one (e.g. when chat runs in an editor tab). Null = none. */
   editor?: vscode.TextEditor | null;
+  /** Add the selection as a snippet (off when the prompt already contains it). Default true. */
+  includeSelection?: boolean;
 }): BuiltEditorContext {
   const includeOpenFiles = options?.includeOpenFiles ?? true;
   const maxOpenFiles = options?.maxOpenFiles ?? 3;
@@ -95,7 +97,7 @@ export function collectEditorContext(options?: {
     const relativePath = vscode.workspace.asRelativePath(doc.uri, false);
     referencedUris.push(doc.uri);
 
-    if (!editor.selection.isEmpty) {
+    if (!editor.selection.isEmpty && options?.includeSelection !== false) {
       selectedText = doc.getText(editor.selection);
       const startLine = editor.selection.start.line + 1;
       const endLine = editor.selection.end.line + 1;

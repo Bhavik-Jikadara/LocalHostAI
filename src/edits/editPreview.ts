@@ -1,5 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { relocateSnippet } from './relocate';
 
 export const PROPOSAL_SCHEME = 'localhostai-proposal';
 
@@ -84,6 +85,8 @@ export interface ProposedEdit {
   newText: string;
   /** Document version when generation started; used to warn about concurrent edits. */
   documentVersion: number;
+  /** Text of `range` when generation started; lets a changed document be re-anchored safely. */
+  originalText?: string;
   title: string;
   preview: boolean;
 }
@@ -93,12 +96,39 @@ export interface ProposedEdit {
  * waiting for the user to Apply or Discard. Returns true when the edit was applied.
  */
 export async function applyEditWithPreview(edit: ProposedEdit): Promise<boolean> {
-  const { document, range, newText } = edit;
+  const { document, newText } = edit;
+
+  // Where the edit goes now. If the file changed while the model was generating, the old range
+  // points at offsets that may hold different text: re-anchor on the original code instead of
+  // applying stale offsets (which corrupts the file).
+  const locate = (): vscode.Range | undefined => {
+    if (edit.originalText === undefined) {
+      return document.version === edit.documentVersion ? edit.range : undefined;
+    }
+    if (document.getText(edit.range) === edit.originalText) {
+      return edit.range;
+    }
+    const offset = relocateSnippet(document.getText(), edit.originalText, document.offsetAt(edit.range.start));
+    return offset === undefined
+      ? undefined
+      : new vscode.Range(document.positionAt(offset), document.positionAt(offset + edit.originalText.length));
+  };
+  const notFound = (): false => {
+    vscode.window.showWarningMessage(
+      'The file changed while LocalHost AI was working and the original code is no longer there, so the edit was not applied. Run the action again.'
+    );
+    return false;
+  };
+
+  let target = locate();
+  if (!target) {
+    return notFound();
+  }
 
   if (edit.preview) {
     const original = document.getText();
-    const startOffset = document.offsetAt(range.start);
-    const endOffset = document.offsetAt(range.end);
+    const startOffset = document.offsetAt(target.start);
+    const endOffset = document.offsetAt(target.end);
     const proposed = original.slice(0, startOffset) + newText + original.slice(endOffset);
 
     const { uri, decision } = store.create(document.fileName, proposed);
@@ -125,19 +155,14 @@ export async function applyEditWithPreview(edit: ProposedEdit): Promise<boolean>
     return false;
   }
 
-  if (document.version !== edit.documentVersion) {
-    const choice = await vscode.window.showWarningMessage(
-      'The file changed while LocalHost AI was generating. Apply the replacement anyway?',
-      'Apply',
-      'Cancel'
-    );
-    if (choice !== 'Apply') {
-      return false;
-    }
+  // The user may also have typed while reviewing the diff.
+  target = locate();
+  if (!target) {
+    return notFound();
   }
 
   const workspaceEdit = new vscode.WorkspaceEdit();
-  workspaceEdit.replace(document.uri, range, newText);
+  workspaceEdit.replace(document.uri, target, newText);
   const applied = await vscode.workspace.applyEdit(workspaceEdit);
   if (!applied) {
     vscode.window.showWarningMessage('Could not apply the generated edit to the document.');

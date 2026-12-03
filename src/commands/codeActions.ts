@@ -4,7 +4,7 @@ import {
   expandToFullLines,
   getDiagnosticSummaries,
 } from '../context/contextBuilder';
-import { assemblePromptMessages } from '../context/tokenBudget';
+import { assemblePromptMessages, estimateTokens } from '../context/tokenBudget';
 import { applyEditWithPreview } from '../edits/editPreview';
 import { StreamingDocument } from '../edits/streamingDocument';
 import {
@@ -15,6 +15,7 @@ import {
 } from '../prompts/prompts';
 import { LocalHostAiError } from '../provider/errors';
 import {
+  editOutputTokens,
   generate,
   resolveActiveModel,
   withCancellableProgress,
@@ -44,15 +45,22 @@ function requireEditor(): vscode.TextEditor | undefined {
   return editor;
 }
 
-function buildMessages(resolved: ResolvedModel, userPrompt: string, includeOpenFiles = false) {
-  const editorContext = collectEditorContext({ includeOpenFiles });
+function buildMessages(
+  resolved: ResolvedModel,
+  userPrompt: string,
+  includeOpenFiles = false,
+  edit?: { outputTokens: number }
+) {
+  // The prompt already holds the code; do not send the selection a second time.
+  const editorContext = collectEditorContext({ includeOpenFiles, includeSelection: false });
   return assemblePromptMessages({
     systemPrompt: resolved.params.systemPrompt,
     userPrompt,
     history: [],
     contextSnippets: editorContext.snippets,
     contextLength: resolved.params.contextLength,
-    maxResponseTokens: resolved.params.maxResponseTokens,
+    maxResponseTokens: edit?.outputTokens ?? resolved.params.maxResponseTokens,
+    preserveUserPrompt: Boolean(edit),
   });
 }
 
@@ -166,11 +174,14 @@ export async function runEditAction(
 
   const code = document.getText(range);
   const diagnostics = kind === 'fix' ? getDiagnosticSummaries(document, range) : [];
-  const messages = buildMessages(resolved, buildEditPrompt(kind, document.languageId, code, diagnostics));
   const documentVersion = document.version;
   const title = EDIT_TITLES[kind];
+  const outputTokens = editOutputTokens(resolved, estimateTokens(code));
 
   try {
+    const messages = buildMessages(resolved, buildEditPrompt(kind, document.languageId, code, diagnostics), false, {
+      outputTokens,
+    });
     const output = await withCancellableProgress(
       `LocalHost AI: ${title} (${resolved.model.modelId})...`,
       (signal) =>
@@ -178,6 +189,8 @@ export async function runEditAction(
           messages,
           signal,
           temperature: Math.min(resolved.params.temperature, 0.2),
+          maxTokens: outputTokens,
+          requireComplete: true,
         })
     );
 
@@ -191,6 +204,7 @@ export async function runEditAction(
       range,
       newText: preserveTrailingNewline(code, replacement),
       documentVersion,
+      originalText: code,
       title,
       preview: resolved.settings.previewEdits,
     });
@@ -228,7 +242,13 @@ export async function runGenerateTests(services: ExtensionServices): Promise<voi
   try {
     const output = await withCancellableProgress(
       `LocalHost AI: Generating tests (${resolved.model.modelId})...`,
-      (signal) => generate(resolved, services.logger, { messages, signal })
+      (signal) =>
+        generate(resolved, services.logger, {
+          messages,
+          signal,
+          maxTokens: editOutputTokens(resolved, estimateTokens(code)),
+          requireComplete: true,
+        })
     );
     const testCode = extractCodeFromResponse(output);
     if (!testCode.trim()) {
@@ -291,7 +311,7 @@ function findSmallestEnclosingCallable(
 }
 
 /** Keeps the original snippet's trailing newline so replacements don't merge lines. */
-function preserveTrailingNewline(original: string, replacement: string): string {
+export function preserveTrailingNewline(original: string, replacement: string): string {
   const originalEndsWithNewline = /\r?\n$/.test(original);
   const replacementEndsWithNewline = /\r?\n$/.test(replacement);
   if (originalEndsWithNewline && !replacementEndsWithNewline) {

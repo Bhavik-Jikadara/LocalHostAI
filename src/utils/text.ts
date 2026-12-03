@@ -9,11 +9,29 @@
  */
 export function stripMarkdownCodeFences(raw: string): string {
   const trimmed = raw.trim();
-  const fenceMatch = trimmed.match(/^```[\w+#.-]*[^\S\r\n]*\r?\n([\s\S]*?)\r?\n?```$/);
+  const fenceMatch = trimmed.match(/^(`{3,})[\w+#.-]*[^\S\r\n]*\r?\n([\s\S]*?)\r?\n?\1$/);
   if (fenceMatch) {
-    return fenceMatch[1];
+    return fenceMatch[2];
   }
   return trimmed;
+}
+
+/**
+ * Returns a Markdown code fence that is safe for `code`: one backtick longer than the longest
+ * backtick run inside it (minimum three).
+ */
+export function fenceFor(code: string): string {
+  let longest = 0;
+  for (const run of code.match(/`+/g) ?? []) {
+    longest = Math.max(longest, run.length);
+  }
+  return '`'.repeat(Math.max(3, longest + 1));
+}
+
+/** Wraps code in a fence that the code itself cannot close early. */
+export function fenceCode(languageId: string, code: string): string {
+  const f = fenceFor(code);
+  return `${f}${languageId}\n${code}\n${f}`;
 }
 
 /**
@@ -21,8 +39,8 @@ export function stripMarkdownCodeFences(raw: string): string {
  * when the response contains no fenced block.
  */
 export function extractFirstCodeBlock(markdown: string): string | undefined {
-  const match = markdown.match(/```[\w+#.-]*[^\S\r\n]*\r?\n([\s\S]*?)\r?\n?```/);
-  return match ? match[1] : undefined;
+  const match = markdown.match(/(`{3,})[\w+#.-]*[^\S\r\n]*\r?\n([\s\S]*?)\r?\n?\1(?!`)/);
+  return match ? match[2] : undefined;
 }
 
 /**
@@ -43,7 +61,8 @@ export function extractFirstCodeBlockInfo(
  * prefers the first fenced block, otherwise falls back to the whole (de-fenced) text.
  */
 export function extractCodeFromResponse(raw: string): string {
-  const trimmed = raw.trim();
+  // Reasoning models may draft code inside <think>; only the final answer counts.
+  const trimmed = stripThinking(raw).trim();
   if (!trimmed) {
     return '';
   }
@@ -62,7 +81,7 @@ export function extractCodeFromResponse(raw: string): string {
  * and "Commit message:" style preambles, and trims trailing whitespace on each line.
  */
 export function cleanCommitMessage(raw: string): string {
-  let text = stripMarkdownCodeFences(raw).trim();
+  let text = stripMarkdownCodeFences(stripThinking(raw)).trim();
   text = text.replace(/^(?:here(?:'s| is) (?:a|the|your) )?commit message:?\s*\n?/i, '');
   if (
     (text.startsWith('"') && text.endsWith('"')) ||

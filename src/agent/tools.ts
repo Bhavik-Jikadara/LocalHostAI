@@ -1,10 +1,17 @@
-import { spawn } from 'child_process';
+import { spawn, type ChildProcess } from 'child_process';
+import { StringDecoder } from 'string_decoder';
 import * as vscode from 'vscode';
 import { parseToolArguments } from '../provider/toolCalls';
 import type { ToolDefinition } from '../provider/types';
 import { isSensitiveFileName } from '../utils/sensitive';
 import { unifiedLineDiff } from './lineDiff';
-import { resolveWorkspacePath, toWorkspaceRelative } from './paths';
+import {
+  assertRealPathInside,
+  isProtectedWorkspacePath,
+  resolveWorkspacePath,
+  toWorkspaceRelative,
+  unsafeRegexReason,
+} from './paths';
 
 export interface AgentSettings {
   autoApproveEdits: boolean;
@@ -49,7 +56,26 @@ export interface ToolResult {
   isError?: boolean;
 }
 
-const EXCLUDE_GLOB = '**/{node_modules,.git,dist,out,build,.next,.venv,venv,__pycache__,target,release}/**';
+const EXCLUDED_DIRS = ['node_modules', '.git', 'dist', 'out', 'build', '.next', '.venv', 'venv', '__pycache__', 'target', 'release'];
+const SEARCH_TIME_LIMIT_MS = 10000;
+const SEARCH_BATCH = 16;
+
+/**
+ * Exclude glob for findFiles: our build/dependency folders plus the user's files.exclude and
+ * search.exclude (passing any exclude to findFiles turns the defaults off, so merge them).
+ */
+function excludeGlob(root: vscode.Uri): string {
+  const patterns = EXCLUDED_DIRS.map((d) => `**/${d}/**`);
+  for (const section of ['files.exclude', 'search.exclude']) {
+    const map = vscode.workspace.getConfiguration(undefined, root).get<Record<string, unknown>>(section) ?? {};
+    for (const [glob, on] of Object.entries(map)) {
+      if (on === true && !/[{}]/.test(glob)) {
+        patterns.push(glob);
+      }
+    }
+  }
+  return `{${[...new Set(patterns)].join(',')}}`;
+}
 const MAX_READ_CHARS = 24000;
 const MAX_READ_LINES = 600;
 const MAX_OUTPUT_CHARS = 8000;
@@ -218,7 +244,7 @@ export async function runAgentTool(name: string, rawArgs: string, ctx: ToolRunCo
 
 async function listFiles(args: Record<string, unknown>, ctx: ToolRunContext): Promise<ToolResult> {
   const pattern = typeof args.pattern === 'string' && args.pattern.trim() ? args.pattern.trim() : '**/*';
-  const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(ctx.root, pattern), EXCLUDE_GLOB, 300);
+  const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(ctx.root, pattern), excludeGlob(ctx.root), 300);
   const paths = uris.map((u) => toWorkspaceRelative(ctx.root.fsPath, u.fsPath)).sort();
   if (paths.length === 0) {
     return { output: `No files match "${pattern}".`, summary: 'No matches' };
@@ -260,6 +286,12 @@ async function searchText(args: Record<string, unknown>, ctx: ToolRunContext): P
     return fail('query is required.');
   }
   let matcher: RegExp;
+  if (args.is_regex) {
+    const unsafe = unsafeRegexReason(query);
+    if (unsafe) {
+      return fail(unsafe);
+    }
+  }
   try {
     matcher = args.is_regex
       ? new RegExp(query, 'i')
@@ -268,40 +300,65 @@ async function searchText(args: Record<string, unknown>, ctx: ToolRunContext): P
     return fail(`Invalid regular expression: ${message(err)}`);
   }
   const include = typeof args.include === 'string' && args.include.trim() ? args.include.trim() : '**/*';
-  const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(ctx.root, include), EXCLUDE_GLOB, 3000);
+  const uris = (
+    await vscode.workspace.findFiles(new vscode.RelativePattern(ctx.root, include), excludeGlob(ctx.root), 3000)
+  )
+    .filter((u) => !isSensitiveFileName(u.fsPath))
+    .sort((a, b) => a.fsPath.localeCompare(b.fsPath));
 
-  const matches: string[] = [];
-  for (const uri of uris) {
-    if (ctx.signal.aborted || matches.length >= 100) {
-      break;
-    }
-    if (isSensitiveFileName(uri.fsPath)) {
-      continue;
-    }
+  const loadSearchable = async (uri: vscode.Uri): Promise<string | undefined> => {
     try {
       const stat = await vscode.workspace.fs.stat(uri);
       if (stat.size > MAX_SEARCH_FILE_BYTES) {
-        continue;
+        return undefined;
       }
     } catch {
-      continue;
+      return undefined;
     }
     const text = await readText(uri);
-    if (!text || text.includes('\u0000')) {
-      continue;
+    return text && !text.includes('\u0000') ? text : undefined;
+  };
+
+  const started = Date.now();
+  let timedOut = false;
+  const matches: string[] = [];
+  for (let i = 0; i < uris.length && matches.length < 100; i += SEARCH_BATCH) {
+    if (ctx.signal.aborted) {
+      break;
     }
-    const rel = toWorkspaceRelative(ctx.root.fsPath, uri.fsPath);
-    const lines = text.split(/\r?\n/);
-    for (let i = 0; i < lines.length && matches.length < 100; i++) {
-      if (matcher.test(lines[i])) {
-        matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 200)}`);
+    if (Date.now() - started > SEARCH_TIME_LIMIT_MS) {
+      timedOut = true;
+      break;
+    }
+    const batch = uris.slice(i, i + SEARCH_BATCH);
+    const texts = await Promise.all(batch.map(loadSearchable));
+    batch.forEach((uri, j) => {
+      const text = texts[j];
+      if (!text || matches.length >= 100) {
+        return;
       }
-    }
+      const rel = toWorkspaceRelative(ctx.root.fsPath, uri.fsPath);
+      const lines = text.split(/\r?\n/);
+      for (let n = 0; n < lines.length && matches.length < 100; n++) {
+        // Very long lines (minified files) are skipped: slow to scan and useless to show.
+        if (lines[n].length <= 4000 && matcher.test(lines[n])) {
+          matches.push(`${rel}:${n + 1}: ${lines[n].trim().slice(0, 200)}`);
+        }
+      }
+    });
   }
   if (matches.length === 0) {
-    return { output: `No matches for "${query}".`, summary: 'No matches' };
+    return {
+      output: timedOut ? `No matches for "${query}" before the search time limit; narrow "include".` : `No matches for "${query}".`,
+      summary: 'No matches',
+    };
   }
-  const more = matches.length >= 100 ? '\n(truncated at 100 matches)' : '';
+  const more =
+    matches.length >= 100
+      ? '\n(truncated at 100 matches)'
+      : timedOut
+        ? '\n(search stopped at the time limit; narrow "include" to search further)'
+        : '';
   return { output: matches.join('\n') + more, summary: `${matches.length} match(es)` };
 }
 
@@ -356,10 +413,15 @@ async function applyFileChange(
   if (original === proposed) {
     return { output: `${rel} already has this content; nothing changed.`, summary: 'No changes' };
   }
+  if (!vscode.workspace.isTrusted) {
+    return fail('This workspace is in Restricted Mode, so the agent cannot change files. Trust the workspace first.');
+  }
   const exists = original !== undefined;
   const diff = unifiedLineDiff(original ?? '', proposed);
+  // Settings, git internals and CI files can change what runs without asking: always ask.
+  const mustAsk = !ctx.settings.autoApproveEdits || isProtectedWorkspacePath(rel) || isSensitiveFileName(uri.fsPath);
 
-  if (!ctx.settings.autoApproveEdits) {
+  if (mustAsk) {
     const approved = await ctx.approve({ kind: 'edit', diff, file: { uri, exists, proposed } });
     if (!approved) {
       return {
@@ -368,6 +430,14 @@ async function applyFileChange(
         isError: true,
       };
     }
+  }
+
+  // The user may have edited the file while the approval was pending: never overwrite that.
+  const current = await readText(uri);
+  if (current !== original) {
+    return fail(
+      `${rel} changed while the edit was waiting for approval, so it was not applied. Read the file again and retry.`
+    );
   }
 
   const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
@@ -394,6 +464,9 @@ async function runCommand(args: Record<string, unknown>, ctx: ToolRunContext): P
   const command = typeof args.command === 'string' ? args.command.trim() : '';
   if (!command) {
     return fail('command is required.');
+  }
+  if (!vscode.workspace.isTrusted) {
+    return fail('This workspace is in Restricted Mode, so the agent cannot run commands. Trust the workspace first.');
   }
   if (!ctx.settings.autoApproveCommands) {
     const approved = await ctx.approve({ kind: 'command', command });
@@ -426,34 +499,43 @@ function execShell(
 ): Promise<{ code: number | null; output: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     const shell = vscode.env.shell || true;
-    const child = spawn(command, { cwd, shell, windowsHide: true, env: process.env });
-    let output = '';
+    const child = spawn(command, {
+      cwd,
+      shell,
+      windowsHide: true,
+      env: childEnv(),
+      // No stdin: interactive prompts fail fast instead of hanging until the timeout.
+      stdio: ['ignore', 'pipe', 'pipe'],
+      // Own process group on POSIX so the whole tree can be killed.
+      detached: process.platform !== 'win32',
+    });
+    const collector = new OutputCollector(MAX_OUTPUT_CHARS);
+    const outDecoder = new StringDecoder('utf8');
+    const errDecoder = new StringDecoder('utf8');
+    child.stdout?.on('data', (chunk: Buffer) => collector.add(outDecoder.write(chunk)));
+    child.stderr?.on('data', (chunk: Buffer) => collector.add(errDecoder.write(chunk)));
     let timedOut = false;
-    const append = (chunk: Buffer): void => {
-      output += chunk.toString('utf8');
-      if (output.length > MAX_OUTPUT_CHARS * 4) {
-        output = output.slice(-MAX_OUTPUT_CHARS * 2);
-      }
-    };
-    child.stdout?.on('data', append);
-    child.stderr?.on('data', append);
 
-    const kill = (): void => {
-      child.kill();
-    };
+    const kill = (): void => killTree(child);
     const timer = setTimeout(() => {
       timedOut = true;
       kill();
     }, timeoutMs);
     signal.addEventListener('abort', kill, { once: true });
 
+    let settled = false;
     const finish = (code: number | null): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
       clearTimeout(timer);
       signal.removeEventListener('abort', kill);
-      resolve({ code, output, timedOut });
+      collector.add(outDecoder.end() + errDecoder.end());
+      resolve({ code, output: collector.text(), timedOut });
     };
     child.on('error', (err) => {
-      output += `\n${err.message}`;
+      collector.add(`\n${err.message}`);
       finish(null);
     });
     child.on('close', (code) => finish(code));
@@ -463,8 +545,67 @@ function execShell(
 // ---------------------------------------------------------------------------------------------
 // Helpers
 
+/** Environment for agent commands: VS Code's own Electron variables would break node/electron CLIs. */
+function childEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key === 'ELECTRON_RUN_AS_NODE' || key === 'ELECTRON_NO_ATTACH_CONSOLE' || key.startsWith('VSCODE_IPC')) {
+      delete env[key];
+    }
+  }
+  return env;
+}
+
+/** Kills a command and everything it started (dev servers, watchers). */
+function killTree(child: ChildProcess): void {
+  if (child.exitCode !== null || child.pid === undefined) {
+    return;
+  }
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    } else {
+      process.kill(-child.pid, 'SIGTERM');
+    }
+  } catch {
+    child.kill();
+  }
+}
+
+/** Keeps the first and the last part of long command output, dropping the middle. */
+export class OutputCollector {
+  private head = '';
+  private tail = '';
+  private dropped = 0;
+
+  constructor(private readonly max: number) {}
+
+  public add(chunk: string): void {
+    if (!chunk) {
+      return;
+    }
+    const half = Math.floor(this.max / 2);
+    if (this.head.length < half) {
+      const take = chunk.slice(0, half - this.head.length);
+      this.head += take;
+      chunk = chunk.slice(take.length);
+    }
+    this.tail += chunk;
+    if (this.tail.length > half * 2) {
+      const cut = this.tail.length - half;
+      this.dropped += cut;
+      this.tail = this.tail.slice(cut);
+    }
+  }
+
+  public text(): string {
+    return this.dropped > 0 ? `${this.head}\n... [${this.dropped} characters omitted] ...\n${this.tail}` : this.head + this.tail;
+  }
+}
+
 function resolveArgPath(value: unknown, ctx: ToolRunContext): { uri: vscode.Uri; rel: string } {
   const absolute = resolveWorkspacePath(ctx.root.fsPath, typeof value === 'string' ? value : '');
+  assertRealPathInside(ctx.root.fsPath, absolute);
   return { uri: vscode.Uri.file(absolute), rel: toWorkspaceRelative(ctx.root.fsPath, absolute) };
 }
 

@@ -1,5 +1,5 @@
 import { classifyHttpError, classifyNetworkError, LocalHostAiError } from './errors';
-import { parseSseStream } from './sseParser';
+import { parseSseStreamDetailed, StreamErrorEvent } from './sseParser';
 import { extractTextToolCalls, ToolCallAccumulator } from './toolCalls';
 import type {
   ChatCompletionRequest,
@@ -20,6 +20,7 @@ interface OpenAiCompletionResponse {
   choices?: Array<{
     text?: string;
     message?: { content?: string | null; tool_calls?: unknown };
+    finish_reason?: string | null;
   }>;
 }
 
@@ -140,7 +141,7 @@ export class OpenAiCompatibleClient {
       },
       timeoutMs,
       request.signal,
-      async (response, signal) => {
+      async (response, signal, touch) => {
         if (!response.ok) {
           const bodyText = await response.text().catch(() => '');
           throw classifyHttpError(response.status, bodyText, {
@@ -153,17 +154,43 @@ export class OpenAiCompatibleClient {
 
         const accumulator = new ToolCallAccumulator();
         let content: string;
+        let finishReason: string | undefined;
         if (!response.body) {
           const fallback = (await response.json().catch(() => null)) as OpenAiCompletionResponse | null;
           content = fallback?.choices?.[0]?.message?.content ?? '';
+          finishReason = fallback?.choices?.[0]?.finish_reason ?? undefined;
           accumulator.push(fallback);
           if (content) {
             callbacks.onToken(content);
           }
         } else {
-          content = await parseSseStream(response.body, callbacks.onToken, signal, (payload) =>
-            accumulator.push(payload)
-          );
+          try {
+            const streamed = await parseSseStreamDetailed(
+              response.body,
+              callbacks.onToken,
+              signal,
+              (payload) => accumulator.push(payload),
+              touch
+            );
+            content = streamed.text;
+            finishReason = streamed.finishReason;
+          } catch (err) {
+            if (err instanceof StreamErrorEvent) {
+              const classified = classifyHttpError(500, JSON.stringify({ error: { message: err.detail } }), {
+                providerId: this.endpoint.id,
+                label: this.endpoint.label,
+                endpointUrl: baseUrl,
+                modelId: request.model,
+              });
+              throw classified.code === 'HTTP_ERROR'
+                ? new LocalHostAiError('HTTP_ERROR', `${this.endpoint.label} stopped with an error: ${err.detail}`, {
+                    providerId: this.endpoint.id,
+                    endpointUrl: baseUrl,
+                  })
+                : classified;
+            }
+            throw err;
+          }
         }
 
         let toolCalls = accumulator.result();
@@ -173,7 +200,7 @@ export class OpenAiCompatibleClient {
           content = parsed.text;
           toolCalls = parsed.toolCalls;
         }
-        return { content, toolCalls };
+        return { content, toolCalls, finishReason, truncated: finishReason === 'length' };
       }
     );
   }
@@ -244,7 +271,7 @@ export class OpenAiCompatibleClient {
     init: RequestInit,
     timeoutMs: number,
     externalSignal: AbortSignal | undefined,
-    handler: (response: Response, signal: AbortSignal) => Promise<T>
+    handler: (response: Response, signal: AbortSignal, touch: () => void) => Promise<T>
   ): Promise<T> {
     if (externalSignal?.aborted) {
       throw new LocalHostAiError('ABORTED', 'Request was cancelled.', {
@@ -256,10 +283,19 @@ export class OpenAiCompatibleClient {
     const controller = new AbortController();
     let timedOut = false;
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
+    // The timeout is an idle timeout: it covers the wait for the response headers and every gap
+    // between streamed chunks, never the total length of a long answer.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const touch = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+    };
+    touch();
 
     const onExternalAbort = (): void => {
       controller.abort();
@@ -275,7 +311,8 @@ export class OpenAiCompatibleClient {
         },
         signal: controller.signal,
       });
-      return await handler(response, controller.signal);
+      touch();
+      return await handler(response, controller.signal, touch);
     } catch (err) {
       throw classifyNetworkError(err, {
         providerId: this.endpoint.id,

@@ -16,7 +16,7 @@ const CONTEXT_LINES = 60;
 let lastInstruction = '';
 
 /**
- * Inline chat (Ctrl+I): ask for a change at the cursor or selection, review it as a diff,
+ * Inline chat (Ctrl+Alt+E): ask for a change at the cursor or selection, review it as a diff,
  * then apply, discard, or refine the instruction.
  */
 export async function runInlineChat(services: ExtensionServices): Promise<void> {
@@ -28,6 +28,7 @@ export async function runInlineChat(services: ExtensionServices): Promise<void> 
   const document = editor.document;
   const range = new vscode.Range(editor.selection.start, editor.selection.end);
   const hasSelection = !range.isEmpty;
+  const originalText = document.getText(range);
 
   let instruction = await askInstruction(hasSelection, lastInstruction);
   while (instruction) {
@@ -65,6 +66,7 @@ export async function runInlineChat(services: ExtensionServices): Promise<void> 
             maxTokens: Math.max(resolved.params.maxResponseTokens, Math.min(4096, estimateTokens(prompt))),
             temperature: Math.min(resolved.params.temperature, 0.2),
             signal,
+            requireComplete: true,
           })
       );
       replacement = extractCodeFromResponse(raw);
@@ -83,6 +85,7 @@ export async function runInlineChat(services: ExtensionServices): Promise<void> 
         ? `${replacement}\n`
         : replacement,
       documentVersion,
+      originalText,
       title: truncate(instruction, 60),
       preview: true,
     });

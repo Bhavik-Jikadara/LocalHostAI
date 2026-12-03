@@ -446,9 +446,24 @@ export class ChatSession implements vscode.Disposable {
   // -------------------------------------------------------------------------------------------
   // Sending
 
+  /** True from the moment a send starts, before any await, so a double Enter sends once. */
+  private sending = false;
+
   private async send(rawText: string): Promise<void> {
+    if (this.sending || this.busy) {
+      return;
+    }
+    this.sending = true;
+    try {
+      await this.sendNow(rawText);
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  private async sendNow(rawText: string): Promise<void> {
     const text = rawText.trim();
-    if (!text || this.busy) {
+    if (!text) {
       return;
     }
 
@@ -602,6 +617,9 @@ export class ChatSession implements vscode.Disposable {
       { onToken: (token) => this.streamText(assistant, token) }
     );
     assistant.llm = [{ role: 'assistant', content: result.content }];
+    if (result.truncated) {
+      this.streamText(assistant, TRUNCATION_NOTE);
+    }
   }
 
   private async runAgent(
@@ -614,7 +632,7 @@ export class ChatSession implements vscode.Disposable {
   ): Promise<void> {
     const folder = (editor && vscode.workspace.getWorkspaceFolder(editor.document.uri)) ?? vscode.workspace.workspaceFolders?.[0];
     if (!folder) {
-      throw new LocalHostAiError('HTTP_ERROR', 'Agent mode needs an open folder. Open a folder or workspace, then try again.');
+      throw new LocalHostAiError('NO_WORKSPACE', 'Agent mode needs an open folder. Open a folder or workspace, then try again.');
     }
     const settings = getAgentSettings();
     const params = resolved.params;
@@ -624,6 +642,8 @@ export class ChatSession implements vscode.Disposable {
     const system = buildAgentSystemPrompt({
       basePrompt: params.systemPrompt,
       workspaceName: folder.name,
+      autoApproveEdits: settings.autoApproveEdits,
+      autoApproveCommands: settings.autoApproveCommands,
       platform: process.platform,
       shell: vscode.env.shell || 'default shell',
       activeFile:
@@ -689,6 +709,9 @@ export class ChatSession implements vscode.Disposable {
         tool_calls: result.toolCalls.length > 0 ? result.toolCalls : undefined,
       });
       if (result.toolCalls.length === 0) {
+        if (result.truncated) {
+          this.streamText(assistant, TRUNCATION_NOTE);
+        }
         finished = true;
         break;
       }
@@ -1077,6 +1100,7 @@ export class ChatSession implements vscode.Disposable {
       range: new vscode.Range(editor.selection.start, editor.selection.end),
       newText: code,
       documentVersion: editor.document.version,
+      originalText: editor.document.getText(editor.selection),
       title: editor.selection.isEmpty ? 'Insert chat code' : 'Apply chat code',
       preview: getSettings().previewEdits,
     });
@@ -1108,6 +1132,9 @@ export class ChatSession implements vscode.Disposable {
     this.post({ type: 'busy', busy });
   }
 }
+
+const TRUNCATION_NOTE =
+  '\n\n_The reply hit the response limit (localhostAI.maxResponseTokens) and is cut off. Send "continue" to get the rest._';
 
 function isChatTarget(editor: vscode.TextEditor): boolean {
   const scheme = editor.document.uri.scheme;

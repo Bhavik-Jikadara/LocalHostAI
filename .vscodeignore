@@ -9,6 +9,7 @@ out-test/**
 tsconfig.json
 tsconfig.test.json
 esbuild.mjs
+eslint.config.mjs
 **/*.map
 **/*.ts
 *.vsix

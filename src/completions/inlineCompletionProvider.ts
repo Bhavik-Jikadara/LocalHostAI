@@ -3,6 +3,7 @@ import { getSettings, resolveModelParameters } from '../config/settings';
 import { OpenAiCompatibleClient } from '../provider/openAiCompatibleClient';
 import type { ModelRegistry } from '../services/modelRegistry';
 import type { Logger } from '../utils/logger';
+import { isSensitiveFileName } from '../utils/sensitive';
 
 const MAX_PREFIX_CHARS = 2400;
 const MAX_SUFFIX_CHARS = 800;
@@ -29,6 +30,10 @@ export class LocalHostInlineCompletionProvider
   ): Promise<vscode.InlineCompletionList | undefined> {
     const settings = getSettings();
     if (!settings.inlineCompletions.enabled || token.isCancellationRequested) {
+      return undefined;
+    }
+    // Never send secrets (.env, keys, credentials) to the model.
+    if (isSensitiveFileName(document.fileName)) {
       return undefined;
     }
 

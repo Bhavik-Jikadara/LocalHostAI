@@ -1,3 +1,4 @@
+import { LocalHostAiError } from '../provider/errors';
 import type { ChatMessage } from '../provider/types';
 
 export interface ContextSnippet {
@@ -13,6 +14,11 @@ export interface PromptAssemblyInput {
   contextSnippets: ContextSnippet[];
   contextLength: number;
   maxResponseTokens: number;
+  /**
+   * Never trim the user prompt (edit actions, where cut-off code would replace real code).
+   * Throws CONTEXT_OVERFLOW instead when it does not fit.
+   */
+  preserveUserPrompt?: boolean;
 }
 
 /**
@@ -43,7 +49,30 @@ export function trimTextToTokens(text: string, maxTokens: number): string {
     return text.slice(0, maxChars);
   }
 
-  return text.slice(0, maxChars - marker.length) + marker;
+  const kept = text.slice(0, maxChars - marker.length);
+  // Close a code fence the cut left open, so the rest of the prompt is not read as code.
+  const openFence = findOpenFence(kept);
+  if (openFence) {
+    return `${kept.slice(0, Math.max(0, kept.length - openFence.length - 1))}${marker}\n${openFence}`;
+  }
+  return kept + marker;
+}
+
+/** The fence of a code block left open at the end of `text`, if any. */
+export function findOpenFence(text: string): string | undefined {
+  let open: string | undefined;
+  for (const line of text.split('\n')) {
+    const match = line.match(/^\s*(`{3,}|~{3,})/);
+    if (!match) {
+      continue;
+    }
+    if (!open) {
+      open = match[1];
+    } else if (match[1][0] === open[0] && match[1].length >= open.length && line.trim() === match[1]) {
+      open = undefined;
+    }
+  }
+  return open;
 }
 
 /**
@@ -79,15 +108,25 @@ export function assemblePromptMessages(input: PromptAssemblyInput): ChatMessage[
   const inputBudget = Math.max(256, input.contextLength - safeReserve);
 
   const systemTokens = estimateTokens(input.systemPrompt) + 4;
-  const trimmedUserPrompt = trimTextToTokens(
-    input.userPrompt,
-    Math.max(128, Math.floor(inputBudget * 0.45))
-  );
+  let trimmedUserPrompt: string;
+  if (input.preserveUserPrompt) {
+    const needed = estimateTokens(input.userPrompt);
+    if (systemTokens + needed + 4 > inputBudget) {
+      throw new LocalHostAiError(
+        'CONTEXT_OVERFLOW',
+        `The selection is too large for this model's context (about ${needed} tokens, budget ${inputBudget}). ` +
+          'Select less code or use a model with a larger context window.'
+      );
+    }
+    trimmedUserPrompt = input.userPrompt;
+  } else {
+    trimmedUserPrompt = trimTextToTokens(input.userPrompt, Math.max(128, Math.floor(inputBudget * 0.45)));
+  }
   const userTokens = estimateTokens(trimmedUserPrompt) + 4;
 
   let remaining = Math.max(0, inputBudget - systemTokens - userTokens);
 
-  // Allocate up to 60% of remaining budget to code/workspace context, 40% to history.
+  // Allocate up to 65% of remaining budget to code/workspace context, 35% to history.
   const maxContextTokens = Math.floor(remaining * 0.65);
   const sortedSnippets = [...input.contextSnippets].sort((a, b) => a.priority - b.priority);
 

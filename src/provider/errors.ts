@@ -15,7 +15,11 @@ export type LocalHostAiErrorCode =
   /** The prompt is larger than the model's context window. */
   | 'CONTEXT_OVERFLOW'
   /** The server could not load the model (not enough RAM / VRAM). */
-  | 'OUT_OF_MEMORY';
+  | 'OUT_OF_MEMORY'
+  /** The reply stopped at max_tokens, so it is incomplete. */
+  | 'TRUNCATED'
+  /** The action needs an open folder or workspace. */
+  | 'NO_WORKSPACE';
 
 export class LocalHostAiError extends Error {
   public readonly code: LocalHostAiErrorCode;
@@ -164,7 +168,7 @@ export function classifyNetworkError(
     const seconds = Math.round(context.timeoutMs / 1000);
     return new LocalHostAiError(
       'TIMEOUT',
-      `Request to ${context.label} (${context.endpointUrl}) timed out after ${seconds}s.`,
+      `${context.label} (${context.endpointUrl}) sent nothing for ${seconds}s, so the request timed out.`,
       {
         providerId: context.providerId,
         endpointUrl: context.endpointUrl,

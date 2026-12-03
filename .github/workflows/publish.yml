@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   verify:
-    name: Typecheck, Unit Tests & Package
+    name: Typecheck, Lint, Tests & Package
     runs-on: ubuntu-latest
 
     steps:
@@ -32,8 +32,14 @@ jobs:
       - name: Typecheck
         run: npm run check-types
 
+      - name: Lint
+        run: npm run lint
+
       - name: Run unit tests
         run: npm run test:unit
+
+      - name: Run integration tests
+        run: xvfb-run -a npm run test:integration
 
       - name: Build production bundle
         run: npm run build:prod

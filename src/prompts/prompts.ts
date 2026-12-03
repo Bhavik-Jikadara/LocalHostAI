@@ -3,6 +3,8 @@
  * This module must not import `vscode` so it can be unit tested in plain Node.
  */
 
+import { fenceCode } from '../utils/text';
+
 export type EditActionKind = 'refactor' | 'docstring' | 'fix';
 
 export interface DiagnosticSummary {
@@ -13,7 +15,7 @@ export interface DiagnosticSummary {
 }
 
 function fence(languageId: string, code: string): string {
-  return `\`\`\`${languageId}\n${code}\n\`\`\``;
+  return fenceCode(languageId, code);
 }
 
 export function formatDiagnostics(diagnostics: readonly DiagnosticSummary[]): string {

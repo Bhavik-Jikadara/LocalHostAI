@@ -45,7 +45,7 @@ The agent can only touch files inside the open workspace folder. It needs a mode
 
 ### Inline chat
 
-Press `Ctrl+I` (`Cmd+I` on macOS) in the editor, describe a change, and review it as a diff. With a selection it rewrites the selection; without one it inserts code at the cursor. Discarded changes can be refined and regenerated. If GitHub Copilot is also installed, rebind one of the two `Ctrl+I` commands in Keyboard Shortcuts.
+Press `Ctrl+Alt+E` (`Cmd+Alt+E` on macOS) in the editor, describe a change, and review it as a diff. With a selection it rewrites the selection; without one it inserts code at the cursor. Discarded changes can be refined and regenerated.
 
 ### Editor actions (right-click menu, lightbulb, or Command Palette)
 
