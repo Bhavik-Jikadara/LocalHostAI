@@ -256,6 +256,58 @@ export class OpenAiCompatibleClient {
     );
   }
 
+  /**
+   * Embeds a batch of texts with an OpenAI-compatible /embeddings endpoint (Ollama, LM Studio,
+   * llama.cpp, vLLM). Returns one vector per input, in input order.
+   */
+  public async embed(
+    model: string,
+    inputs: readonly string[],
+    options?: { signal?: AbortSignal; timeoutMs?: number }
+  ): Promise<number[][]> {
+    const baseUrl = normalizeBaseUrl(this.endpoint.baseUrl);
+    const url = `${baseUrl}/embeddings`;
+    return this.runWithTimeout(
+      url,
+      { method: 'POST', headers: this.buildHeaders(), body: JSON.stringify({ model, input: inputs }) },
+      options?.timeoutMs ?? 120000,
+      options?.signal,
+      async (response) => {
+        if (!response.ok) {
+          const bodyText = await response.text().catch(() => '');
+          throw classifyHttpError(response.status, bodyText, {
+            providerId: this.endpoint.id,
+            label: this.endpoint.label,
+            endpointUrl: baseUrl,
+            modelId: model,
+          });
+        }
+        const payload = (await response.json()) as { data?: Array<{ index?: number; embedding?: unknown }> };
+        const data = Array.isArray(payload.data) ? payload.data : [];
+        const vectors: number[][] = new Array(inputs.length);
+        data.forEach((item, position) => {
+          const index = typeof item.index === 'number' ? item.index : position;
+          if (Array.isArray(item.embedding)) {
+            vectors[index] = item.embedding as number[];
+          }
+        });
+        // Note: `some` skips array holes, so check every index explicitly.
+        let missing = false;
+        for (let i = 0; i < inputs.length; i++) {
+          missing ||= !vectors[i] || vectors[i].length === 0;
+        }
+        if (missing) {
+          throw new LocalHostAiError(
+            'HTTP_ERROR',
+            `${this.endpoint.label} returned ${data.length} embedding(s) for ${inputs.length} input(s) from '${model}'.`,
+            { providerId: this.endpoint.id, endpointUrl: baseUrl }
+          );
+        }
+        return vectors;
+      }
+    );
+  }
+
   private buildHeaders(): Record<string, string> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',

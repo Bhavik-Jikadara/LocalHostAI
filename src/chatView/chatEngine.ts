@@ -1,9 +1,12 @@
 import * as vscode from 'vscode';
 import { buildAgentSystemPrompt } from '../agent/agentPrompt';
+import { filesTouched, planRevert } from '../agent/checkpointPlan';
+import { CheckpointStore, type TurnRecorder } from '../agent/checkpoints';
 import { fitAgentMessages } from '../agent/history';
 import { toWorkspaceRelative } from '../agent/paths';
 import {
   AGENT_TOOLS,
+  CODEBASE_SEARCH_TOOL,
   describeToolCall,
   getAgentSettings,
   runAgentTool,
@@ -12,6 +15,9 @@ import {
 import { formatSlashCommandPrompt } from '../chat/chatParticipant';
 import { generateCommitMessage } from '../commands/commitMessage';
 import { findCustomPrompt, renderCustomPrompt } from '../commands/customPrompts';
+import { extractCodebaseQuery } from '../codebase/chunker';
+import { rankMentionPaths } from '../codebase/mentions';
+import { CodebaseIndexManager } from '../codebase/codebaseIndex';
 import { getSettings } from '../config/settings';
 import { collectEditorContext, isSensitiveFileName } from '../context/contextBuilder';
 import { assemblePromptMessages, trimTextToTokens, type ContextSnippet } from '../context/tokenBudget';
@@ -21,7 +27,7 @@ import { OpenAiCompatibleClient } from '../provider/openAiCompatibleClient';
 import type { ChatMessage } from '../provider/types';
 import { getGitApi, pickRepository } from '../services/git';
 import { resolveActiveModel, type ExtensionServices, type ResolvedModel } from '../services/llmSession';
-import { splitFirstWord, stripThinking } from '../utils/text';
+import { fenceCode, splitFirstWord, stripThinking } from '../utils/text';
 import {
   modelNoticeFor,
   normalizeStoredError,
@@ -43,6 +49,7 @@ import type {
   CodeActionType,
   ContextChip,
   ExtensionToWebview,
+  MentionItem,
   SlashCommandInfo,
   UiErrorAction,
   UiMessage,
@@ -85,6 +92,8 @@ interface PendingApproval {
  */
 export class ChatEngine implements vscode.Disposable {
   public readonly store: ConversationStore;
+  public readonly checkpoints: CheckpointStore;
+  public readonly codebase: CodebaseIndexManager;
   private readonly sessions = new Set<ChatSession>();
   private readonly disposables: vscode.Disposable[] = [];
   private lastEditor: vscode.TextEditor | undefined = vscode.window.activeTextEditor;
@@ -92,6 +101,8 @@ export class ChatEngine implements vscode.Disposable {
 
   constructor(public readonly services: ExtensionServices) {
     this.store = new ConversationStore(services.context.workspaceState);
+    this.checkpoints = new CheckpointStore(services.context.storageUri, services.logger);
+    this.codebase = new CodebaseIndexManager(services);
     this.disposables.push(
       vscode.window.onDidChangeActiveTextEditor((editor) => {
         if (editor && isChatTarget(editor)) {
@@ -158,12 +169,34 @@ export class ChatEngine implements vscode.Disposable {
     this.sessions.delete(session);
   }
 
+  /**
+   * Semantic search for the agent's codebase_search tool. Undefined when the folder has no
+   * index (the tool is only offered when one exists).
+   */
+  public async searchCodebase(
+    folder: vscode.WorkspaceFolder,
+    query: string,
+    signal: AbortSignal
+  ): Promise<string | undefined> {
+    const index = this.codebase.get(folder);
+    if (!(await index.isAvailable())) {
+      return undefined;
+    }
+    try {
+      return CodebaseIndexManager.format(await index.search(query, signal));
+    } catch (err) {
+      this.services.logger.error('Codebase search failed', err);
+      return undefined;
+    }
+  }
+
   public dispose(): void {
     for (const session of this.sessions) {
       session.dispose();
     }
     this.disposables.forEach((d) => d.dispose());
     this.store.dispose();
+    this.codebase.dispose();
   }
 
   private broadcastState(): void {
@@ -310,6 +343,11 @@ export class ChatSession implements vscode.Disposable {
         return;
       }
       case 'deleteConversation':
+        for (const m of this.engine.store.get(msg.id)?.messages ?? []) {
+          if (m.checkpoint) {
+            await this.engine.checkpoints.delete(m.id);
+          }
+        }
         await this.engine.store.delete(msg.id);
         if (msg.id === this.conversation.id) {
           this.newChat();
@@ -369,6 +407,15 @@ export class ChatSession implements vscode.Disposable {
         return;
       case 'editMessage':
         this.editMessage(msg.messageId);
+        return;
+      case 'revertCheckpoint':
+        await this.revertCheckpoint(msg.messageId);
+        return;
+      case 'mentionQuery':
+        this.post({ type: 'mentionResults', requestId: msg.requestId, items: await this.mentionItems(msg.query) });
+        return;
+      case 'addMention':
+        await this.addMention(msg.item);
         return;
       case 'exportChat':
         await this.exportChat();
@@ -499,6 +546,10 @@ export class ChatSession implements vscode.Disposable {
     } else if (command && command !== 'commit') {
       promptText = formatSlashCommandPrompt(command, rest, editor?.document.languageId);
     }
+    const codebaseQuery = extractCodebaseQuery(promptText);
+    if (codebaseQuery) {
+      promptText = codebaseQuery;
+    }
 
     const resolved = await resolveActiveModel(this.engine.services, { interactive: false });
     const mode = this.engine.getMode();
@@ -558,6 +609,13 @@ export class ChatSession implements vscode.Disposable {
     const controller = new AbortController();
     this.abort = controller;
     try {
+      // Inside the try so Stop cancels a long first-time index build.
+      if (codebaseQuery) {
+        const found = await this.codebaseSnippet(assistant, codebaseQuery, editor, controller.signal);
+        if (found) {
+          snippets.push(found);
+        }
+      }
       if (command === 'commit') {
         await this.runCommit(assistant, resolved, controller.signal);
       } else if (mode === 'agent') {
@@ -634,6 +692,29 @@ export class ChatSession implements vscode.Disposable {
     if (!folder) {
       throw new LocalHostAiError('NO_WORKSPACE', 'Agent mode needs an open folder. Open a folder or workspace, then try again.');
     }
+    // Snapshot every file this turn changes, so the whole turn can be undone.
+    const recorder = this.engine.checkpoints.begin(assistant.id, folder.uri);
+    try {
+      await this.runAgentTurn(user, assistant, resolved, snippets, editor, folder, recorder, signal);
+    } finally {
+      await recorder.finish();
+      const files = recorder.paths();
+      if (files.length > 0) {
+        assistant.checkpoint = { files };
+      }
+    }
+  }
+
+  private async runAgentTurn(
+    user: StoredMessage,
+    assistant: StoredMessage,
+    resolved: ResolvedModel,
+    snippets: ContextSnippet[],
+    editor: vscode.TextEditor | undefined,
+    folder: vscode.WorkspaceFolder,
+    recorder: TurnRecorder,
+    signal: AbortSignal
+  ): Promise<void> {
     const settings = getAgentSettings();
     const params = resolved.params;
     const maxTokens = Math.max(params.maxResponseTokens, Math.min(4096, Math.floor(params.contextLength / 4)));
@@ -666,6 +747,9 @@ export class ChatSession implements vscode.Disposable {
     const turn: ChatMessage[] = [];
     const client = new OpenAiCompatibleClient(resolved.endpoint, this.engine.services.logger);
 
+    const agentTools = (await this.engine.codebase.get(folder).isAvailable())
+      ? [...AGENT_TOOLS, CODEBASE_SEARCH_TOOL]
+      : AGENT_TOOLS;
     let finished = false;
     for (let step = 0; step < settings.maxSteps; step++) {
       const messages = fitAgentMessages([...base, ...turn], currentUserIndex, budget);
@@ -678,7 +762,7 @@ export class ChatSession implements vscode.Disposable {
           messages,
           temperature: params.temperature,
           maxTokens,
-          tools: AGENT_TOOLS,
+          tools: agentTools,
           signal,
           timeoutMs: resolved.settings.requestTimeoutMs,
         },
@@ -735,6 +819,8 @@ export class ChatSession implements vscode.Disposable {
           signal,
           settings,
           approve: (request) => this.requestApproval(assistant, tool, request),
+          beforeChange: (uri) => recorder.capture(uri),
+          searchCodebase: (query, s) => this.engine.searchCodebase(folder, query, s),
         });
 
         tool.status = outcome.isError
@@ -885,6 +971,45 @@ export class ChatSession implements vscode.Disposable {
     this.post({ type: 'prefill', text });
   }
 
+  /** Restores the files an agent turn (and every later turn) changed. */
+  private async revertCheckpoint(messageId: string): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    const messages = this.conversation.messages;
+    const ids = planRevert(messages, messageId);
+    if (ids.length === 0) {
+      return;
+    }
+    const files = filesTouched(messages, ids);
+    const later = ids.length > 1 ? ` and ${ids.length - 1} later agent turn(s)` : '';
+    const list = files.slice(0, 12).join('\n') + (files.length > 12 ? `\n… and ${files.length - 12} more` : '');
+    const choice = await vscode.window.showWarningMessage(
+      `Undo the changes from this agent turn${later}?`,
+      { modal: true, detail: `These files go back to how they were before:\n${list}` },
+      'Undo Changes'
+    );
+    if (choice !== 'Undo Changes') {
+      return;
+    }
+    const failed: string[] = [];
+    for (const id of ids) {
+      const result = await this.engine.checkpoints.restore(id);
+      failed.push(...result.failed);
+      const message = messages.find((m) => m.id === id);
+      if (message?.checkpoint) {
+        message.checkpoint = { ...message.checkpoint, reverted: true };
+      }
+    }
+    await this.engine.store.save(this.conversation);
+    this.postState();
+    if (failed.length > 0) {
+      void vscode.window.showWarningMessage(`LocalHost AI could not restore: ${failed.join(', ')}. See the log for details.`);
+    } else {
+      vscode.window.setStatusBarMessage(`LocalHost AI: restored ${files.length} file(s)`, 4000);
+    }
+  }
+
   private async exportChat(): Promise<void> {
     if (this.conversation.messages.length === 0) {
       void vscode.window.showInformationMessage('This chat is empty.');
@@ -916,6 +1041,7 @@ export class ChatSession implements vscode.Disposable {
     tool.status = 'awaiting-approval';
     tool.diff = request.diff;
     tool.command = request.command;
+    tool.detail = request.summary;
     tool.canOpenDiff = Boolean(request.file);
     this.post({ type: 'message', message: toUiMessage(assistant) });
 
@@ -978,6 +1104,57 @@ export class ChatSession implements vscode.Disposable {
       );
     }
     return snippets;
+  }
+
+  /**
+   * Runs the @codebase search for a message, shown as a tool card. Builds the index on first use.
+   * Returns undefined (with a note in the card) when search is not possible.
+   */
+  private async codebaseSnippet(
+    assistant: StoredMessage,
+    query: string,
+    editor: vscode.TextEditor | undefined,
+    signal: AbortSignal
+  ): Promise<ContextSnippet | undefined> {
+    const folder = (editor && vscode.workspace.getWorkspaceFolder(editor.document.uri)) ?? vscode.workspace.workspaceFolders?.[0];
+    const tool: UiToolCall = { id: newId('t'), name: 'codebase_search', title: `Search codebase for "${truncateTitle(query)}"`, status: 'running' };
+    assistant.parts.push({ kind: 'tool', tool });
+    this.post({ type: 'message', message: toUiMessage(assistant) });
+    const finish = (status: UiToolCall['status'], summary: string, output?: string): void => {
+      tool.status = status;
+      tool.summary = summary;
+      tool.output = output;
+      this.post({ type: 'message', message: toUiMessage(assistant) });
+    };
+    if (!folder) {
+      finish('error', 'No folder open');
+      return undefined;
+    }
+    const index = this.engine.codebase.get(folder);
+    try {
+      if (!(await index.isAvailable())) {
+        tool.summary = 'Indexing the workspace (first time)…';
+        this.post({ type: 'message', message: toUiMessage(assistant) });
+      }
+      const hits = await index.search(query, signal);
+      if (hits.length === 0) {
+        finish('done', 'Nothing relevant found');
+        return undefined;
+      }
+      finish('done', `${hits.length} result(s)`, hits.map((h) => `${h.path}:${h.startLine}-${h.endLine}`).join('\n'));
+      return {
+        label: 'Relevant code from the workspace (@codebase search)',
+        content: CodebaseIndexManager.format(hits),
+        priority: 2,
+      };
+    } catch (err) {
+      if (signal.aborted) {
+        finish('rejected', 'Cancelled');
+        throw new LocalHostAiError('ABORTED', 'Request was cancelled.');
+      }
+      finish('error', err instanceof Error ? err.message : String(err));
+      return undefined;
+    }
   }
 
   /** History as plain user/assistant text, for Ask mode. */
@@ -1066,6 +1243,107 @@ export class ChatSession implements vscode.Disposable {
     });
   }
 
+  private fileCache: { at: number; uris: vscode.Uri[] } | undefined;
+
+  /** Items for the composer's @ menu: @codebase, matching files, and matching symbols. */
+  private async mentionItems(query: string): Promise<MentionItem[]> {
+    const q = query.trim();
+    const items: MentionItem[] = [];
+    if ('codebase'.startsWith(q.toLowerCase())) {
+      items.push({
+        kind: 'codebase',
+        label: 'codebase',
+        detail: 'Search the whole workspace by meaning',
+        value: '',
+        icon: 'search',
+      });
+    }
+    if (!this.fileCache || Date.now() - this.fileCache.at > 30000) {
+      const uris = await vscode.workspace.findFiles(
+        '**/*',
+        '**/{node_modules,.git,dist,out,build,.vscode-test,release,coverage}/**',
+        5000
+      );
+      this.fileCache = { at: Date.now(), uris: uris.filter((u) => !isSensitiveFileName(u.fsPath)) };
+    }
+    const byPath = new Map(this.fileCache.uris.map((u) => [vscode.workspace.asRelativePath(u, false), u]));
+    for (const path of rankMentionPaths([...byPath.keys()], q, q ? 8 : 5)) {
+      const uri = byPath.get(path);
+      if (uri) {
+        items.push({ kind: 'file', label: path.split('/').pop() ?? path, detail: path, value: uri.toString(), icon: 'file' });
+      }
+    }
+    if (q.length >= 2) {
+      const symbols =
+        (await vscode.commands
+          .executeCommand<vscode.SymbolInformation[] | undefined>('vscode.executeWorkspaceSymbolProvider', q)
+          .then(undefined, () => undefined)) ?? [];
+      const wanted = new Set([
+        vscode.SymbolKind.Class,
+        vscode.SymbolKind.Function,
+        vscode.SymbolKind.Method,
+        vscode.SymbolKind.Interface,
+        vscode.SymbolKind.Enum,
+        vscode.SymbolKind.Struct,
+        vscode.SymbolKind.Constructor,
+        vscode.SymbolKind.TypeParameter,
+      ]);
+      for (const sym of symbols
+        .filter((s) => wanted.has(s.kind) && vscode.workspace.getWorkspaceFolder(s.location.uri))
+        .filter((s) => !/[\\/](node_modules|dist|out)[\\/]/.test(s.location.uri.fsPath))
+        .slice(0, 8)) {
+        const rel = vscode.workspace.asRelativePath(sym.location.uri, false);
+        items.push({
+          kind: 'symbol',
+          label: sym.name,
+          detail: `${vscode.SymbolKind[sym.kind].toLowerCase()} · ${rel}:${sym.location.range.start.line + 1}`,
+          value: JSON.stringify({ uri: sym.location.uri.toString(), line: sym.location.range.start.line, name: sym.name }),
+          icon: sym.kind === vscode.SymbolKind.Class ? 'symbol-class' : sym.kind === vscode.SymbolKind.Interface ? 'symbol-interface' : 'symbol-method',
+        });
+      }
+    }
+    return items;
+  }
+
+  private async addMention(item: MentionItem): Promise<void> {
+    if (item.kind === 'file') {
+      this.attachFile(vscode.Uri.parse(item.value));
+      return;
+    }
+    if (item.kind !== 'symbol') {
+      return;
+    }
+    let target: { uri: string; line: number; name: string };
+    try {
+      target = JSON.parse(item.value) as typeof target;
+    } catch {
+      return;
+    }
+    const uri = vscode.Uri.parse(target.uri);
+    const rel = vscode.workspace.asRelativePath(uri, false);
+    if (isSensitiveFileName(uri.fsPath)) {
+      return;
+    }
+    this.addAttachment({
+      chip: { id: newId('chip'), kind: 'symbol', label: target.name, detail: `${rel}:${target.line + 1}` },
+      snippet: async () => {
+        try {
+          const doc = await vscode.workspace.openTextDocument(uri);
+          const range = (await symbolRange(uri, target.line, target.name)) ??
+            new vscode.Range(target.line, 0, Math.min(doc.lineCount - 1, target.line + 40), 0);
+          const full = new vscode.Range(range.start.line, 0, range.end.line, doc.lineAt(range.end.line).text.length);
+          return {
+            label: `Symbol ${target.name} (${rel}:${full.start.line + 1}-${full.end.line + 1}, ${doc.languageId})`,
+            content: fenceCode(doc.languageId, doc.getText(full)),
+            priority: 1,
+          };
+        } catch {
+          return undefined;
+        }
+      },
+    });
+  }
+
   private addAttachment(attachment: Attachment): void {
     this.attachments.push(attachment);
     this.postState();
@@ -1135,6 +1413,31 @@ export class ChatSession implements vscode.Disposable {
 
 const TRUNCATION_NOTE =
   '\n\n_The reply hit the response limit (localhostAI.maxResponseTokens) and is cut off. Send "continue" to get the rest._';
+
+/** Full range of the symbol named `name` that starts on `line`, from the document symbol provider. */
+async function symbolRange(uri: vscode.Uri, line: number, name: string): Promise<vscode.Range | undefined> {
+  const symbols =
+    (await vscode.commands
+      .executeCommand<vscode.DocumentSymbol[] | undefined>('vscode.executeDocumentSymbolProvider', uri)
+      .then(undefined, () => undefined)) ?? [];
+  let best: vscode.Range | undefined;
+  const visit = (list: readonly vscode.DocumentSymbol[]): void => {
+    for (const s of list) {
+      if (s.name === name && s.range.start.line <= line && s.range.end.line >= line) {
+        if (!best || best.contains(s.range)) {
+          best = s.range;
+        }
+      }
+      visit(s.children ?? []);
+    }
+  };
+  visit(symbols);
+  return best;
+}
+
+function truncateTitle(text: string): string {
+  return text.length > 50 ? `${text.slice(0, 47)}…` : text;
+}
 
 function isChatTarget(editor: vscode.TextEditor): boolean {
   const scheme = editor.document.uri.scheme;

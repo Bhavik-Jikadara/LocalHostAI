@@ -32,6 +32,8 @@ export function getAgentSettings(): AgentSettings {
 
 export interface ApprovalRequest {
   kind: 'edit' | 'command';
+  /** Plain-language description for approvals without a diff (delete, rename). */
+  summary?: string;
   /** For edits: unified diff shown in the chat. */
   diff?: string;
   /** For edits: lets the user open the change in VS Code's diff editor. */
@@ -46,6 +48,10 @@ export interface ToolRunContext {
   settings: AgentSettings;
   /** Asks the user to approve an edit or command. Resolves false if rejected. */
   approve(request: ApprovalRequest): Promise<boolean>;
+  /** Called with every file right before the agent changes, creates or deletes it (checkpoints). */
+  beforeChange?(uri: vscode.Uri): Promise<void>;
+  /** Semantic search over the indexed workspace; undefined when no index is available. */
+  searchCodebase?(query: string, signal: AbortSignal): Promise<string | undefined>;
 }
 
 export interface ToolResult {
@@ -180,7 +186,88 @@ export const AGENT_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'get_diagnostics',
+      description:
+        'Get the errors and warnings VS Code reports (compiler, linter). Pass a path for one file, or omit it for the whole workspace. ' +
+        'Use after editing to check your change compiles.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Optional workspace-relative file path.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'find_symbols',
+      description:
+        'Find where functions, classes, methods, variables or types are defined, by name (uses the language server). Returns "path:line kind name".',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Symbol name or part of it.' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'rename_symbol',
+      description:
+        'Rename a symbol everywhere it is used, with the language server (safer than editing each file). ' +
+        'Give the file, the 1-based line where the symbol appears, its current name and the new name. The user reviews the change.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Workspace-relative file containing the symbol.' },
+          line: { type: 'integer', description: '1-based line where the symbol appears.' },
+          old_name: { type: 'string', description: 'Current name of the symbol.' },
+          new_name: { type: 'string', description: 'New name.' },
+        },
+        required: ['path', 'line', 'old_name', 'new_name'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_file',
+      description: 'Delete a file from the workspace (it goes to the trash when possible). The user approves it first.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Workspace-relative file path.' },
+        },
+        required: ['path'],
+      },
+    },
+  },
 ];
+
+/** Semantic codebase search; offered to the agent only when an index exists. */
+export const CODEBASE_SEARCH_TOOL: ToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'codebase_search',
+    description:
+      'Search the indexed workspace by meaning (e.g. "where are HTTP retries handled"). Returns the most relevant code chunks with paths and line numbers. ' +
+      'Use it to find code when you do not know file or symbol names; use search_text for exact strings.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'What you are looking for, in plain words.' },
+      },
+      required: ['query'],
+    },
+  },
+};
 
 /** One-line description of a tool call for the chat card, e.g. "Read src/app.ts". */
 export function describeToolCall(name: string, rawArgs: string): string {
@@ -204,6 +291,16 @@ export function describeToolCall(name: string, rawArgs: string): string {
       return `Write ${p}`;
     case 'run_command':
       return `Run \`${String(args.command ?? '')}\``;
+    case 'get_diagnostics':
+      return p ? `Check problems in ${p}` : 'Check problems';
+    case 'find_symbols':
+      return `Find symbol "${String(args.query ?? '')}"`;
+    case 'rename_symbol':
+      return `Rename ${String(args.old_name ?? '')} → ${String(args.new_name ?? '')}`;
+    case 'delete_file':
+      return `Delete ${p}`;
+    case 'codebase_search':
+      return `Search codebase for "${String(args.query ?? '')}"`;
     default:
       return `${name}`;
   }
@@ -231,6 +328,16 @@ export async function runAgentTool(name: string, rawArgs: string, ctx: ToolRunCo
         return await writeFile(args, ctx);
       case 'run_command':
         return await runCommand(args, ctx);
+      case 'get_diagnostics':
+        return getDiagnostics(args, ctx);
+      case 'find_symbols':
+        return await findSymbols(args, ctx);
+      case 'rename_symbol':
+        return await renameSymbol(args, ctx);
+      case 'delete_file':
+        return await deleteFile(args, ctx);
+      case 'codebase_search':
+        return await codebaseSearch(args, ctx);
       default:
         return fail(`Unknown tool "${name}". Available tools: ${AGENT_TOOLS.map((t) => t.function.name).join(', ')}.`);
     }
@@ -440,6 +547,7 @@ async function applyFileChange(
     );
   }
 
+  await ctx.beforeChange?.(uri);
   const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
   if (open) {
     const edit = new vscode.WorkspaceEdit();
@@ -540,6 +648,187 @@ function execShell(
     });
     child.on('close', (code) => finish(code));
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Language-server tools
+
+const SEVERITY_NAMES = ['error', 'warning', 'info', 'hint'] as const;
+
+function getDiagnostics(args: Record<string, unknown>, ctx: ToolRunContext): ToolResult {
+  const entries: Array<[vscode.Uri, readonly vscode.Diagnostic[]]> =
+    typeof args.path === 'string' && args.path.trim()
+      ? (() => {
+          const { uri } = resolveArgPath(args.path, ctx);
+          return [[uri, vscode.languages.getDiagnostics(uri)]];
+        })()
+      : vscode.languages.getDiagnostics();
+  const lines: string[] = [];
+  let errors = 0;
+  let warnings = 0;
+  for (const [uri, diagnostics] of entries) {
+    const rel = toWorkspaceRelative(ctx.root.fsPath, uri.fsPath);
+    if (rel.startsWith('..') || isSensitiveFileName(uri.fsPath)) {
+      continue;
+    }
+    for (const d of diagnostics) {
+      if (d.severity > vscode.DiagnosticSeverity.Warning) {
+        continue;
+      }
+      if (d.severity === vscode.DiagnosticSeverity.Error) {
+        errors++;
+      } else {
+        warnings++;
+      }
+      if (lines.length < 150) {
+        const source = d.source ? ` (${d.source})` : '';
+        lines.push(`${rel}:${d.range.start.line + 1}: [${SEVERITY_NAMES[d.severity]}]${source} ${d.message.split('\n')[0]}`);
+      }
+    }
+  }
+  if (lines.length === 0) {
+    return { output: 'No errors or warnings reported.', summary: 'No problems' };
+  }
+  const more = errors + warnings > lines.length ? `\n(${errors + warnings - lines.length} more not shown)` : '';
+  return { output: lines.join('\n') + more, summary: `${errors} error(s), ${warnings} warning(s)` };
+}
+
+async function findSymbols(args: Record<string, unknown>, ctx: ToolRunContext): Promise<ToolResult> {
+  const query = typeof args.query === 'string' ? args.query.trim() : '';
+  if (!query) {
+    return fail('query is required.');
+  }
+  const symbols =
+    (await vscode.commands.executeCommand<vscode.SymbolInformation[] | undefined>(
+      'vscode.executeWorkspaceSymbolProvider',
+      query
+    )) ?? [];
+  const lines = symbols
+    .filter((sym) => {
+      const rel = toWorkspaceRelative(ctx.root.fsPath, sym.location.uri.fsPath);
+      return !rel.startsWith('..') && !/(^|\/)(node_modules|dist|out)\//.test(rel);
+    })
+    .slice(0, 50)
+    .map((sym) => {
+      const rel = toWorkspaceRelative(ctx.root.fsPath, sym.location.uri.fsPath);
+      const container = sym.containerName ? ` in ${sym.containerName}` : '';
+      return `${rel}:${sym.location.range.start.line + 1} ${vscode.SymbolKind[sym.kind].toLowerCase()} ${sym.name}${container}`;
+    });
+  if (lines.length === 0) {
+    return {
+      output: `No symbols match "${query}". The language server may not be ready; try search_text.`,
+      summary: 'No matches',
+    };
+  }
+  return { output: lines.join('\n'), summary: `${lines.length} symbol(s)` };
+}
+
+async function renameSymbol(args: Record<string, unknown>, ctx: ToolRunContext): Promise<ToolResult> {
+  const { uri, rel } = resolveArgPath(args.path, ctx);
+  const oldName = typeof args.old_name === 'string' ? args.old_name.trim() : '';
+  const newName = typeof args.new_name === 'string' ? args.new_name.trim() : '';
+  if (!oldName || !newName) {
+    return fail('old_name and new_name are required.');
+  }
+  if (!vscode.workspace.isTrusted) {
+    return fail('This workspace is in Restricted Mode, so the agent cannot change files. Trust the workspace first.');
+  }
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const requested = clampLine(args.line, 1, doc.lineCount);
+  // Models are often a line or two off: look on the given line, then nearby lines.
+  let position: vscode.Position | undefined;
+  for (const delta of [0, -1, 1, -2, 2, -3, 3]) {
+    const line = requested - 1 + delta;
+    if (line < 0 || line >= doc.lineCount) {
+      continue;
+    }
+    const match = new RegExp(`\\b${oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).exec(doc.lineAt(line).text);
+    if (match) {
+      position = new vscode.Position(line, match.index);
+      break;
+    }
+  }
+  if (!position) {
+    return fail(`"${oldName}" was not found near line ${requested} of ${rel}. Read the file and give the exact line.`);
+  }
+  let edit: vscode.WorkspaceEdit | undefined;
+  try {
+    edit = await vscode.commands.executeCommand<vscode.WorkspaceEdit>(
+      'vscode.executeDocumentRenameProvider',
+      uri,
+      position,
+      newName
+    );
+  } catch (err) {
+    return fail(`The language server could not rename "${oldName}": ${message(err)}`);
+  }
+  const entries = edit?.entries() ?? [];
+  if (entries.length === 0) {
+    return fail(`No rename is available for "${oldName}" here (no language server, or not a symbol).`);
+  }
+  for (const [fileUri] of entries) {
+    const fileRel = toWorkspaceRelative(ctx.root.fsPath, fileUri.fsPath);
+    if (fileRel.startsWith('..')) {
+      return fail(`The rename would change ${fileUri.fsPath}, which is outside the workspace; it was not applied.`);
+    }
+  }
+  const changeCount = entries.reduce((sum, [, edits]) => sum + edits.length, 0);
+  const files = entries.map(([u]) => toWorkspaceRelative(ctx.root.fsPath, u.fsPath));
+  const summary = `Rename ${oldName} → ${newName}: ${changeCount} change(s) in ${files.length} file(s):\n${files.slice(0, 20).map((f) => `  ${f}`).join('\n')}${files.length > 20 ? '\n  …' : ''}`;
+  const protectedFile = files.some((f) => isProtectedWorkspacePath(f));
+  if (!ctx.settings.autoApproveEdits || protectedFile) {
+    const approved = await ctx.approve({ kind: 'edit', summary });
+    if (!approved) {
+      return { output: `The user rejected renaming ${oldName}.`, summary: 'Rejected', isError: true };
+    }
+  }
+  for (const [fileUri] of entries) {
+    await ctx.beforeChange?.(fileUri);
+  }
+  if (!(await vscode.workspace.applyEdit(edit as vscode.WorkspaceEdit))) {
+    return fail('VS Code could not apply the rename.');
+  }
+  await vscode.workspace.saveAll(false);
+  return { output: summary.replace(/^Rename/, 'Renamed'), summary: `${changeCount} change(s), ${files.length} file(s)` };
+}
+
+async function deleteFile(args: Record<string, unknown>, ctx: ToolRunContext): Promise<ToolResult> {
+  const { uri, rel } = resolveArgPath(args.path, ctx);
+  if (!vscode.workspace.isTrusted) {
+    return fail('This workspace is in Restricted Mode, so the agent cannot change files. Trust the workspace first.');
+  }
+  try {
+    const stat = await vscode.workspace.fs.stat(uri);
+    if (stat.type & vscode.FileType.Directory) {
+      return fail(`${rel} is a folder; delete_file only deletes single files.`);
+    }
+  } catch {
+    return fail(`File not found: ${rel}`);
+  }
+  // Deleting always asks, even with auto-approve on.
+  const approved = await ctx.approve({ kind: 'edit', summary: `Delete ${rel}` });
+  if (!approved) {
+    return { output: `The user rejected deleting ${rel}.`, summary: 'Rejected', isError: true };
+  }
+  await ctx.beforeChange?.(uri);
+  try {
+    await vscode.workspace.fs.delete(uri, { useTrash: true });
+  } catch {
+    await vscode.workspace.fs.delete(uri, { useTrash: false });
+  }
+  return { output: `Deleted ${rel}.`, summary: 'Deleted' };
+}
+
+async function codebaseSearch(args: Record<string, unknown>, ctx: ToolRunContext): Promise<ToolResult> {
+  const query = typeof args.query === 'string' ? args.query.trim() : '';
+  if (!query) {
+    return fail('query is required.');
+  }
+  const result = await ctx.searchCodebase?.(query, ctx.signal);
+  if (result === undefined) {
+    return fail('The codebase index is not available. Use search_text or find_symbols instead.');
+  }
+  return { output: result || `Nothing relevant found for "${query}".`, summary: result ? 'Found results' : 'No matches' };
 }
 
 // ---------------------------------------------------------------------------------------------

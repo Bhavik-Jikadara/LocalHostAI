@@ -39,6 +39,7 @@ export function registerAllCommands(services: ExtensionServices): vscode.Disposa
     vscode.commands.registerCommand('localhostAI.clearCustomServerApiKey', () => apiKeys.clear()),
     vscode.commands.registerCommand('localhostAI.toggleInlineCompletions', toggleInlineCompletions),
     vscode.commands.registerCommand('localhostAI.showOutput', () => logger.show()),
+    vscode.commands.registerCommand('localhostAI.createProjectRules', createProjectRules),
   ];
 }
 
@@ -107,4 +108,38 @@ async function toggleInlineCompletions(): Promise<void> {
   vscode.window.showInformationMessage(
     `LocalHost AI inline completions ${next ? 'enabled' : 'disabled'}.`
   );
+}
+
+const AGENTS_TEMPLATE = [
+  '# Project rules for AI assistants',
+  '',
+  'LocalHost AI adds this file to every chat, agent and edit request in this workspace.',
+  'Keep it short: small local models follow a few clear rules better than long prose.',
+  '',
+  '## Code style',
+  '- ',
+  '',
+  '## Build and test',
+  '- Build: ',
+  '- Test: ',
+  '',
+  '## Do not',
+  '- ',
+  '',
+].join('\n');
+
+/** Opens the workspace AGENTS.md, creating it from a template when missing. */
+async function createProjectRules(): Promise<void> {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (!folder) {
+    void vscode.window.showInformationMessage('Open a folder first; project rules live in its AGENTS.md.');
+    return;
+  }
+  const uri = vscode.Uri.joinPath(folder.uri, 'AGENTS.md');
+  try {
+    await vscode.workspace.fs.stat(uri);
+  } catch {
+    await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(AGENTS_TEMPLATE));
+  }
+  await vscode.window.showTextDocument(uri);
 }

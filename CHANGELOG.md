@@ -5,6 +5,16 @@ All notable changes to **LocalHost AI** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-03
+
+### Added
+- **`@codebase` search.** Type `@codebase` in a chat message to add the most relevant code from the whole workspace. The workspace is indexed with a local embedding model (`nomic-embed-text`, `bge-m3`, `mxbai-embed-large` …) on first use, or with **LocalHost AI: Index Codebase for @codebase**. The index updates as files change, is stored in VS Code's workspace storage, and never includes secret files or ignored folders. When an index exists, the agent gets a `codebase_search` tool too.
+- **Project rules.** `AGENTS.md`, `.localhostai/rules.md` and `.localhostai/rules/*.md` are added to every chat, agent and edit request in the workspace. **LocalHost AI: Create Project Rules (AGENTS.md)** starts one from a template. Rules are ignored in Restricted Mode.
+- **Undo agent changes.** Every agent turn that changes files shows "Changed N files" with an **Undo** button that restores those files (and any changed by later turns) to how they were before, including deleting files the agent created.
+- **@-mentions in the composer.** Type `@` to attach a file or a symbol (class, function, method …) by name, or to insert `@codebase`.
+- **New agent tools:** `get_diagnostics` (errors and warnings), `find_symbols` (workspace symbols), `rename_symbol` (language-server rename across files, after approval) and `delete_file` (moves to the trash, always after approval).
+- Settings: `projectRules.enabled`, `projectRules.maxChars`, `codebase.embeddingModel`, `codebase.maxFiles`, `codebase.topK`. Command: **LocalHost AI: Clear Codebase Index**.
+
 ## [0.5.0] - 2026-12-03
 
 ### Security

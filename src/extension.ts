@@ -72,7 +72,14 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('localhostAI.addSelectionToChat', async () =>
       (await chatViews.showSidebar()).attachSelection()
     ),
-    vscode.commands.registerCommand('localhostAI.inlineChat', () => runInlineChat(services))
+    vscode.commands.registerCommand('localhostAI.inlineChat', () => runInlineChat(services)),
+    vscode.commands.registerCommand('localhostAI.indexCodebase', () => indexCodebase(chatEngine, logger)),
+    vscode.commands.registerCommand('localhostAI.clearCodebaseIndex', async () => {
+      for (const folder of vscode.workspace.workspaceFolders ?? []) {
+        await chatEngine.codebase.get(folder).clear();
+      }
+      vscode.window.setStatusBarMessage('LocalHost AI: codebase index cleared', 3000);
+    })
   );
 
   const chatDisposable = registerChatParticipant(services);
@@ -107,6 +114,45 @@ export function activate(context: vscode.ExtensionContext): void {
   // Load the stored API key before the first probe so authenticated custom servers are detected.
   // Discovery itself stays non-blocking so editor startup is never delayed.
   void apiKeys.load().finally(() => discovery.refreshServers());
+}
+
+/** Builds or refreshes the @codebase index for every workspace folder, with progress. */
+async function indexCodebase(chatEngine: ChatEngine, logger: ChannelLogger): Promise<void> {
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  if (folders.length === 0) {
+    void vscode.window.showInformationMessage('Open a folder to index it for @codebase.');
+    return;
+  }
+  try {
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: 'LocalHost AI: Indexing codebase', cancellable: true },
+      async (progress, token) => {
+        const controller = new AbortController();
+        const sub = token.onCancellationRequested(() => controller.abort());
+        try {
+          for (const folder of folders) {
+            const index = chatEngine.codebase.get(folder);
+            progress.report({ message: `${folder.name} with ${index.resolveTarget().label}` });
+            await index.build(progress, controller.signal);
+          }
+        } finally {
+          sub.dispose();
+        }
+      }
+    );
+    const totals = folders.map((f) => chatEngine.codebase.get(f));
+    const files = totals.reduce((n, i) => n + i.fileCount, 0);
+    const chunks = totals.reduce((n, i) => n + i.chunkCount, 0);
+    void vscode.window.showInformationMessage(
+      `LocalHost AI: indexed ${files} files (${chunks} chunks). Type @codebase in chat to search it.`
+    );
+  } catch (err) {
+    if (err instanceof Error && /cancel/i.test(err.message)) {
+      return;
+    }
+    logger.error('Codebase indexing failed', err);
+    void vscode.window.showErrorMessage(`LocalHost AI: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 export function deactivate(): void {
