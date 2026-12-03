@@ -2,9 +2,15 @@ interface OpenAiStreamChunk {
   choices?: Array<{
     delta?: {
       content?: string | null;
+      /** LM Studio, vLLM, DeepSeek API: reasoning streamed apart from the answer. */
+      reasoning_content?: string | null;
+      /** Ollama's OpenAI endpoint and OpenRouter use `reasoning`. */
+      reasoning?: string | null;
     };
     text?: string | null;
+    finish_reason?: string | null;
   }>;
+  error?: unknown;
 }
 
 /**
@@ -32,12 +38,57 @@ export function extractChunkText(payload: unknown): string {
   return '';
 }
 
+/** Reasoning text from a chunk (`reasoning_content` or `reasoning`), or ''. */
+export function extractChunkReasoning(payload: unknown): string {
+  const delta = (payload as OpenAiStreamChunk | null)?.choices?.[0]?.delta;
+  if (!delta) {
+    return '';
+  }
+  if (typeof delta.reasoning_content === 'string') {
+    return delta.reasoning_content;
+  }
+  if (typeof delta.reasoning === 'string') {
+    return delta.reasoning;
+  }
+  return '';
+}
+
+/** Error message carried by an in-stream `{"error": ...}` event, or undefined. */
+export function extractStreamError(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object' || !('error' in payload)) {
+    return undefined;
+  }
+  const error = (payload as { error?: unknown }).error;
+  if (!error) {
+    return undefined;
+  }
+  if (typeof error === 'string') {
+    return error;
+  }
+  if (typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string') {
+    return (error as { message: string }).message;
+  }
+  return JSON.stringify(error);
+}
+
+/** Raised when the server sends an error event in the middle of a stream. */
+export class StreamErrorEvent extends Error {
+  constructor(public readonly detail: string) {
+    super(detail);
+    this.name = 'StreamErrorEvent';
+  }
+}
+
 /**
  * Stateful line buffer for Server-Sent Events (SSE) payloads arriving across arbitrary byte chunks.
+ * Reasoning deltas are wrapped in `<think>` tags so every consumer handles them like inline
+ * reasoning from Qwen3 / DeepSeek-R1.
  */
 export class SseLineDecoder {
   private buffer = '';
   private done = false;
+  private inReasoning = false;
+  private finishReason: string | undefined;
 
   /** @param onPayload Optional hook receiving every parsed JSON chunk (e.g. for tool calls). */
   constructor(private readonly onPayload?: (payload: unknown) => void) {}
@@ -61,6 +112,10 @@ export class SseLineDecoder {
       }
       if (this.done) {
         this.buffer = '';
+        const close = this.closeReasoning();
+        if (close) {
+          tokens.push(close);
+        }
         return tokens;
       }
 
@@ -71,19 +126,37 @@ export class SseLineDecoder {
   }
 
   public flush(): string[] {
-    if (this.done || !this.buffer.trim()) {
-      this.buffer = '';
-      return [];
+    const tokens: string[] = [];
+    if (!this.done && this.buffer.trim()) {
+      const rawLine = this.buffer.replace(/\r$/, '');
+      const token = this.processLine(rawLine);
+      if (token) {
+        tokens.push(token);
+      }
     }
-
-    const rawLine = this.buffer.replace(/\r$/, '');
     this.buffer = '';
-    const token = this.processLine(rawLine);
-    return token ? [token] : [];
+    const close = this.closeReasoning();
+    if (close) {
+      tokens.push(close);
+    }
+    return tokens;
   }
 
   public isDone(): boolean {
     return this.done;
+  }
+
+  /** The last `finish_reason` the server reported (`stop`, `length`, `tool_calls`, ...). */
+  public getFinishReason(): string | undefined {
+    return this.finishReason;
+  }
+
+  private closeReasoning(): string {
+    if (!this.inReasoning) {
+      return '';
+    }
+    this.inReasoning = false;
+    return '</think>\n\n';
   }
 
   private processLine(line: string): string {
@@ -106,26 +179,58 @@ export class SseLineDecoder {
       return '';
     }
 
+    let parsed: unknown;
     try {
-      const parsed: unknown = JSON.parse(data);
-      this.onPayload?.(parsed);
-      return extractChunkText(parsed);
+      parsed = JSON.parse(data);
     } catch {
       // Ignore partial or non-JSON SSE control frames without breaking the stream.
       return '';
     }
+
+    const streamError = extractStreamError(parsed);
+    if (streamError !== undefined) {
+      throw new StreamErrorEvent(streamError);
+    }
+
+    this.onPayload?.(parsed);
+    const reason = (parsed as OpenAiStreamChunk).choices?.[0]?.finish_reason;
+    if (typeof reason === 'string' && reason) {
+      this.finishReason = reason;
+    }
+
+    let out = '';
+    const reasoning = extractChunkReasoning(parsed);
+    if (reasoning) {
+      if (!this.inReasoning) {
+        this.inReasoning = true;
+        out += '<think>';
+      }
+      out += reasoning;
+    }
+    const text = extractChunkText(parsed);
+    if (text) {
+      out += this.closeReasoning() + text;
+    }
+    return out;
   }
+}
+
+export interface SseStreamResult {
+  text: string;
+  finishReason?: string;
 }
 
 /**
  * Consumes a Fetch ReadableStream of SSE events, invoking onToken for each text delta.
+ * `onActivity` fires on every received chunk (used to reset idle timeouts).
  */
-export async function parseSseStream(
+export async function parseSseStreamDetailed(
   body: ReadableStream<Uint8Array>,
   onToken: (token: string) => void,
   signal?: AbortSignal,
-  onPayload?: (payload: unknown) => void
-): Promise<string> {
+  onPayload?: (payload: unknown) => void,
+  onActivity?: () => void
+): Promise<SseStreamResult> {
   const reader = body.getReader();
   const textDecoder = new TextDecoder('utf-8');
   const sseDecoder = new SseLineDecoder(onPayload);
@@ -135,6 +240,13 @@ export async function parseSseStream(
     void reader.cancel().catch(() => undefined);
   };
   signal?.addEventListener('abort', onAbort, { once: true });
+
+  const emit = (tokens: string[]): void => {
+    for (const token of tokens) {
+      fullText += token;
+      onToken(token);
+    }
+  };
 
   try {
     while (true) {
@@ -153,13 +265,9 @@ export async function parseSseStream(
       if (done) {
         break;
       }
+      onActivity?.();
 
-      const chunkText = textDecoder.decode(value, { stream: true });
-      const tokens = sseDecoder.push(chunkText);
-      for (const token of tokens) {
-        fullText += token;
-        onToken(token);
-      }
+      emit(sseDecoder.push(textDecoder.decode(value, { stream: true })));
 
       if (sseDecoder.isDone()) {
         break;
@@ -168,18 +276,11 @@ export async function parseSseStream(
 
     const remaining = textDecoder.decode();
     if (remaining) {
-      for (const token of sseDecoder.push(remaining)) {
-        fullText += token;
-        onToken(token);
-      }
+      emit(sseDecoder.push(remaining));
     }
+    emit(sseDecoder.flush());
 
-    for (const token of sseDecoder.flush()) {
-      fullText += token;
-      onToken(token);
-    }
-
-    return fullText;
+    return { text: fullText, finishReason: sseDecoder.getFinishReason() };
   } finally {
     signal?.removeEventListener('abort', onAbort);
     try {
@@ -188,4 +289,15 @@ export async function parseSseStream(
       // Reader may already be closed or errored.
     }
   }
+}
+
+/** Backwards-compatible wrapper that returns only the streamed text. */
+export async function parseSseStream(
+  body: ReadableStream<Uint8Array>,
+  onToken: (token: string) => void,
+  signal?: AbortSignal,
+  onPayload?: (payload: unknown) => void,
+  onActivity?: () => void
+): Promise<string> {
+  return (await parseSseStreamDetailed(body, onToken, signal, onPayload, onActivity)).text;
 }

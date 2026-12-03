@@ -112,6 +112,16 @@ export function presentError(err: unknown, ctx: ErrorContext): UiError {
         hint: 'Close other models or apps, or pick a smaller model / lower quantization.',
         actions: [...switchActions(ctx.chatModels, 1), SELECT_MODEL, RETRY],
       };
+    case 'TRUNCATED':
+      return {
+        code,
+        title: 'The reply was cut off',
+        detail: message,
+        hint: 'Raise localhostAI.maxResponseTokens, or ask for a smaller change.',
+        actions: [{ label: 'Response limit', kind: 'openSettings', query: 'localhostAI.maxResponseTokens', primary: true }, RETRY],
+      };
+    case 'NO_WORKSPACE':
+      return { code, title: 'Open a folder first', detail: message, actions: [{ label: 'Use Ask mode', kind: 'askMode', primary: true }] };
     case 'INVALID_URL':
       return {
         code,

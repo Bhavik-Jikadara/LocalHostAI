@@ -14,7 +14,7 @@ import {
   type ExtensionServices,
   type ResolvedModel,
 } from '../services/llmSession';
-import { extractFirstCodeBlockInfo, splitFirstWord } from '../utils/text';
+import { extractFirstCodeBlockInfo, splitFirstWord, stripThinking } from '../utils/text';
 import { addPendingAction, RUN_CHAT_ACTION_COMMAND } from './pendingActions';
 
 export const CHAT_PARTICIPANT_ID = 'localhostai.chat';
@@ -26,6 +26,7 @@ interface SelectionTarget {
   uri: vscode.Uri;
   range: vscode.Range;
   documentVersion: number;
+  originalText: string;
   languageId: string;
 }
 
@@ -165,6 +166,7 @@ function captureSelection(editor: vscode.TextEditor | undefined): SelectionTarge
     uri: editor.document.uri,
     range: new vscode.Range(editor.selection.start, editor.selection.end),
     documentVersion: editor.document.version,
+    originalText: editor.document.getText(editor.selection),
     languageId: editor.document.languageId,
   };
 }
@@ -197,7 +199,7 @@ function offerResponseActions(
   if (action === 'none') {
     return;
   }
-  const block = extractFirstCodeBlockInfo(fullText);
+  const block = extractFirstCodeBlockInfo(stripThinking(fullText));
   if (!block || !block.code.trim()) {
     return;
   }
@@ -209,6 +211,7 @@ function offerResponseActions(
       range: target.range,
       code: block.code,
       documentVersion: target.documentVersion,
+      originalText: target.originalText,
       title: 'Apply chat suggestion',
     });
     stream.button({ command: RUN_CHAT_ACTION_COMMAND, title: 'Apply to Selection', arguments: [id] });
@@ -371,7 +374,8 @@ function extractChatHistory(
           parts.push(part.value.value);
         }
       }
-      const combined = parts.join('').trim();
+      // Reasoning is not replayed: it wastes context and confuses later turns.
+      const combined = stripThinking(parts.join('')).trim();
       if (combined) {
         messages.push({ role: 'assistant', content: combined });
       }

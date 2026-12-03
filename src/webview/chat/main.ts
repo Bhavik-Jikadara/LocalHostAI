@@ -187,10 +187,10 @@ function capsSummary(model: ModelOption): string {
     return '';
   }
   const parts = [TOOL_TITLES[caps.tools]];
-  if (caps.vision) parts.push('vision');
-  if (caps.thinking) parts.push('thinking');
-  if (caps.contextLength) parts.push(`${formatTokens(caps.contextLength)} context`);
-  if (caps.loaded) parts.push('loaded in memory');
+  if (caps.vision) {parts.push('vision');}
+  if (caps.thinking) {parts.push('thinking');}
+  if (caps.contextLength) {parts.push(`${formatTokens(caps.contextLength)} context`);}
+  if (caps.loaded) {parts.push('loaded in memory');}
   return parts.join(' · ');
 }
 

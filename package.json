@@ -2,7 +2,7 @@
   "name": "localhost-ai",
   "displayName": "LocalHost AI",
   "description": "Use local models from Ollama, LM Studio, or any OpenAI-compatible server directly in VS Code. Everything stays on localhost, with no telemetry.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "LocalHostAI",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -10,13 +10,26 @@
     "type": "git",
     "url": "https://github.com/Bhavik-Jikadara/LocalHostAI.git"
   },
-  "homepage": "https://github.com/Bhavik-Jikadara/LocalHostAI/README.md",
+  "homepage": "https://github.com/Bhavik-Jikadara/LocalHostAI#readme",
   "bugs": {
     "url": "https://github.com/Bhavik-Jikadara/LocalHostAI/issues"
   },
   "engines": {
     "vscode": "^1.90.0",
     "node": ">=18.0.0"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In Restricted Mode, Agent mode cannot edit files or run commands, and server URLs and auto-approve settings from the workspace are ignored.",
+      "restrictedConfigurations": [
+        "localhostAI.customPrompts",
+        "localhostAI.systemPrompt",
+        "localhostAI.modelOverrides",
+        "localhostAI.agent.maxSteps",
+        "localhostAI.agent.commandTimeoutMs"
+      ]
+    }
   },
   "categories": [
     "AI",
@@ -280,12 +293,14 @@
         "localhostAI.ollamaUrl": {
           "type": "string",
           "default": "http://localhost:11434/v1",
-          "description": "OpenAI-compatible base URL for Ollama. Leave empty to disable Ollama discovery."
+          "scope": "machine",
+          "markdownDescription": "OpenAI-compatible base URL for Ollama. Leave empty to disable Ollama discovery. Can only be set in user settings, so a cloned repository cannot redirect your code or API key."
         },
         "localhostAI.lmStudioUrl": {
           "type": "string",
           "default": "http://localhost:1234/v1",
-          "description": "OpenAI-compatible base URL for LM Studio. Leave empty to disable LM Studio discovery."
+          "scope": "machine",
+          "markdownDescription": "OpenAI-compatible base URL for LM Studio. Leave empty to disable LM Studio discovery. Can only be set in user settings, so a cloned repository cannot redirect your code or API key."
         },
         "localhostAI.customServerName": {
           "type": "string",
@@ -295,12 +310,14 @@
         "localhostAI.customServerUrl": {
           "type": "string",
           "default": "",
-          "description": "Optional OpenAI-compatible base URL for a custom local server (e.g. http://localhost:8080/v1 for llama.cpp or vLLM)."
+          "scope": "machine",
+          "markdownDescription": "Optional OpenAI-compatible base URL for a custom local server (e.g. http://localhost:8080/v1 for llama.cpp or vLLM). Can only be set in user settings, so a cloned repository cannot redirect your code or API key."
         },
         "localhostAI.customServerApiKey": {
           "type": "string",
           "default": "",
-          "description": "Deprecated: prefer the 'LocalHost AI: Set Custom Server API Key (Secure)' command, which stores the key in your OS keychain. Plain-text Bearer token sent only to localhostAI.customServerUrl; used only when no securely stored key exists."
+          "scope": "machine",
+          "markdownDescription": "Deprecated: prefer the 'LocalHost AI: Set Custom Server API Key (Secure)' command, which stores the key in your OS keychain. Plain-text Bearer token sent only to localhostAI.customServerUrl; used only when no securely stored key exists. Can only be set in user settings, so a cloned repository cannot redirect your code or API key."
         },
         "localhostAI.temperature": {
           "type": "number",
@@ -444,12 +461,14 @@
         "localhostAI.agent.autoApproveEdits": {
           "type": "boolean",
           "default": false,
-          "description": "Agent mode: apply file edits without asking. Off by default — you review each diff in the chat."
+          "description": "Agent mode: apply file edits without asking. Off by default — you review each diff in the chat.",
+          "scope": "application"
         },
         "localhostAI.agent.autoApproveCommands": {
           "type": "boolean",
           "default": false,
-          "markdownDescription": "Agent mode: run terminal commands without asking. **Not recommended** — commands run with your user permissions."
+          "markdownDescription": "Agent mode: run terminal commands without asking. **Not recommended** — commands run with your user permissions.",
+          "scope": "application"
         },
         "localhostAI.agent.maxSteps": {
           "type": "integer",
@@ -494,8 +513,8 @@
     "keybindings": [
       {
         "command": "localhostAI.inlineChat",
-        "key": "ctrl+i",
-        "mac": "cmd+i",
+        "key": "ctrl+alt+e",
+        "mac": "cmd+alt+e",
         "when": "editorTextFocus && !editorReadonly"
       },
       {
@@ -520,10 +539,12 @@
     "compile-tests": "tsc -p tsconfig.test.json",
     "test:unit": "npm run compile-tests && node --test out-test/test/unit/*.test.js",
     "test:integration": "npm run compile-tests && npm run build && node out-test/test/integration/runTest.js",
-    "test": "npm run check-types && npm run test:unit",
-    "package": "node -e \"require('fs').mkdirSync('release',{recursive:true})\" && vsce package --out release/"
+    "test": "npm run check-types && npm run lint && npm run test:unit",
+    "package": "node -e \"require('fs').mkdirSync('release',{recursive:true})\" && vsce package --out release/",
+    "lint": "eslint src test"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@types/mocha": "^10.0.10",
     "@types/node": "^20.17.0",
     "@types/vscode": "^1.90.0",
@@ -532,10 +553,12 @@
     "@vscode/vsce": "^3.2.0",
     "dompurify": "^3.5.0",
     "esbuild": "^0.24.2",
+    "eslint": "^9.39.5",
     "highlight.js": "^11.12.0",
     "marked": "^18.4.0",
     "mocha": "^10.8.2",
     "ovsx": "^0.10.2",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.74.0"
   }
 }

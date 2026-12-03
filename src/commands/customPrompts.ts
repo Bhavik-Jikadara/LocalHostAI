@@ -12,6 +12,7 @@ import {
   type ExtensionServices,
 } from '../services/llmSession';
 import { handleExtensionError } from '../ui/errorHandler';
+import { preserveTrailingNewline } from './codeActions';
 import { extractCodeFromResponse, renderPromptTemplate, templateUsesVariable } from '../utils/text';
 import { estimateTokens, trimTextToTokens } from '../context/tokenBudget';
 
@@ -102,6 +103,17 @@ async function runCustomPrompt(services: ExtensionServices, prompt: CustomPrompt
 
   const inputBudget = Math.max(256, resolved.params.contextLength - resolved.params.maxResponseTokens);
   const systemTokens = estimateTokens(resolved.params.systemPrompt) + 8;
+  if (prompt.mode !== 'markdown' && estimateTokens(rendered) > inputBudget - systemTokens) {
+    // Trimming would cut the code (or the instruction) that the reply is meant to replace.
+    await handleExtensionError(
+      new LocalHostAiError(
+        'CONTEXT_OVERFLOW',
+        `"${prompt.name}" is too large for this model's context. Select less code or use a model with a larger context window.`
+      ),
+      services.logger
+    );
+    return;
+  }
   const messages = [
     { role: 'system' as const, content: resolved.params.systemPrompt },
     { role: 'user' as const, content: trimTextToTokens(rendered, inputBudget - systemTokens) },
@@ -129,8 +141,11 @@ async function runCustomPrompt(services: ExtensionServices, prompt: CustomPrompt
     }
 
     const documentVersion = editor?.document.version ?? 0;
+    // Capture the target now: the selection may move while the model is generating.
+    const targetRange = editor ? new vscode.Range(editor.selection.start, editor.selection.end) : undefined;
+    const targetText = editor && targetRange ? editor.document.getText(targetRange) : '';
     const raw = await withCancellableProgress(title, (signal) =>
-      generate(resolved, services.logger, { messages, signal })
+      generate(resolved, services.logger, { messages, signal, requireComplete: true })
     );
     const code = extractCodeFromResponse(raw);
     if (!code.trim()) {
@@ -140,9 +155,10 @@ async function runCustomPrompt(services: ExtensionServices, prompt: CustomPrompt
     if (prompt.mode === 'replace' && editor) {
       await applyEditWithPreview({
         document: editor.document,
-        range: editor.selection,
-        newText: code,
+        range: targetRange ?? editor.selection,
+        newText: preserveTrailingNewline(targetText, code),
         documentVersion,
+        originalText: targetText,
         title: prompt.name,
         preview: resolved.settings.previewEdits,
       });

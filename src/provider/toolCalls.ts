@@ -43,8 +43,10 @@ export class ToolCallAccumulator {
       if (frag.id && !call.id) {
         call.id = frag.id;
       }
-      if (frag.function?.name) {
-        call.name += frag.function.name;
+      const name = frag.function?.name;
+      // Most servers send the name once; some repeat it in every delta. Append only real pieces.
+      if (name && name !== call.name) {
+        call.name = call.name && !name.startsWith(call.name) ? call.name + name : name;
       }
       const args = frag.function?.arguments;
       if (typeof args === 'string') {

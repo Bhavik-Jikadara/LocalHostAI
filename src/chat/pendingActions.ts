@@ -14,6 +14,8 @@ export type PendingChatAction =
       range: vscode.Range;
       code: string;
       documentVersion: number;
+      /** Text of the range when the action was offered. */
+      originalText?: string;
       title: string;
     }
   | { kind: 'openFile'; language: string; code: string }
@@ -53,6 +55,7 @@ export function registerChatActionCommand(): vscode.Disposable {
           range: action.range,
           newText: action.code,
           documentVersion: action.documentVersion,
+          originalText: action.originalText,
           title: action.title,
           preview: getSettings().previewEdits,
         });

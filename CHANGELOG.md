@@ -5,6 +5,41 @@ All notable changes to **LocalHost AI** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-03
+
+### Security
+- Server URLs and the custom server API key can only be set in user settings (`"scope": "machine"`), so a cloned repository can't send your code or key to another host. The agent's auto-approve settings are user-level only.
+- Declares Restricted Mode support: in an untrusted workspace the agent cannot edit files or run commands.
+- The agent always asks before changing `.vscode/`, `.git/`, `.github/workflows/`, `.devcontainer/`, `*.code-workspace`, or secret files, even with auto-approve on.
+- Agent paths are checked after resolving symlinks, so a link can't lead outside the workspace.
+- Regex searches that could hang the extension (nested quantifiers, back-references) are refused, and search stops after 10 seconds.
+- Many more secret files are kept out of model context, including `.npmrc`, `.netrc`, `.git-credentials`, `credentials.json`, `*.tfvars`, keystores, and the `.aws` / `.ssh` / `.kube` folders. Inline completions skip secret files too.
+
+### Fixed
+- `requestTimeoutMs` is now an idle timeout. Long answers no longer fail mid-stream; only a server that sends nothing for that long times out.
+- Replies cut off at `maxResponseTokens` are detected. Edit actions refuse to apply them; chat shows a note.
+- Error events sent in the middle of a stream show as error cards instead of a reply that just stops.
+- Reasoning from LM Studio, vLLM, and Ollama (`reasoning_content` / `reasoning`) is shown as thinking.
+- Code inside `<think>` drafts is no longer applied by Refactor, Fix, Docstring, Tests, inline chat, custom prompts, or `@localhost` Apply, and no longer leaks into commit messages.
+- Edit actions never trim the selected code. When it doesn't fit, you get a clear error, and the output limit scales with the selection.
+- Trimmed context no longer leaves a code fence open, and code that contains ``` is fenced correctly.
+- If the file changes while an edit is generated or reviewed, the edit is re-anchored on the original code, or not applied. The old "Apply anyway" applied out-of-date offsets.
+- Agent edits made while waiting for approval no longer overwrite your own changes.
+- Agent commands: no stdin (interactive prompts fail fast), the whole process tree is killed on stop or timeout (Windows too), VS Code's Electron variables aren't passed on, multibyte output decodes correctly, and long output keeps both its start and its end.
+- `list_files` and `search_text` respect `files.exclude` and `search.exclude`, and search reads files in parallel.
+- Tool names repeated in every streamed delta are no longer doubled.
+- Pressing Enter twice quickly no longer sends twice.
+- The agent prompt now states the actual approval policy.
+- `@localhost` history no longer replays the model's thinking.
+
+### Changed
+- Inline chat moved from `Ctrl+I` to `Ctrl+Alt+E` (`Cmd+Alt+E` on macOS) to stop conflicting with VS Code and Copilot.
+- The selected code is sent once instead of twice in edit actions.
+
+### Developer
+- ESLint (`npm run lint`), a `tasks.json` so F5 builds first, and CI now runs lint and the integration tests.
+- 15 new regression tests for these fixes.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added
