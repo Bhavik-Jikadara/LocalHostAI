@@ -2,7 +2,7 @@
   "name": "localhost-ai",
   "displayName": "LocalHost AI",
   "description": "Use local models from Ollama, LM Studio, or any OpenAI-compatible server directly in VS Code. Everything stays on localhost, with no telemetry.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "publisher": "LocalHostAI",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -178,6 +178,42 @@
         "command": "localhostAI.createProjectRules",
         "title": "Create Project Rules (AGENTS.md)",
         "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.pullModel",
+        "title": "Pull Model (Ollama)",
+        "category": "LocalHost AI",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "localhostAI.loadModel",
+        "title": "Load Model into Memory",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.unloadModel",
+        "title": "Unload Model from Memory",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.selectCompletionModel",
+        "title": "Select Autocomplete Model",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.toggleNextEdit",
+        "title": "Toggle Next-Edit Suggestions",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.acceptNextEdit",
+        "title": "Accept Next-Edit Suggestion",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.dismissNextEdit",
+        "title": "Dismiss Next-Edit Suggestion",
+        "category": "LocalHost AI"
       }
     ],
     "menus": {
@@ -249,6 +285,14 @@
         {
           "command": "localhostAI.chat.runAction",
           "when": "false"
+        },
+        {
+          "command": "localhostAI.acceptNextEdit",
+          "when": "localhostAI.nextEditVisible"
+        },
+        {
+          "command": "localhostAI.dismissNextEdit",
+          "when": "localhostAI.nextEditVisible"
         }
       ],
       "view/title": [
@@ -422,6 +466,17 @@
           "maximum": 512,
           "description": "Maximum tokens to generate for each inline completion."
         },
+        "localhostAI.inlineCompletions.model": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Model for inline completions, e.g. `qwen2.5-coder:1.5b` or `ollama:qwen2.5-coder:1.5b`. Leave empty to use the best small model that supports fill-in-the-middle. Run **LocalHost AI: Select Autocomplete Model** to pick one."
+        },
+        "localhostAI.inlineCompletions.crossFileContext": {
+          "type": "boolean",
+          "default": true,
+          "description": "Add related code from recently used files of the same language to inline completion requests."
+        },
         "localhostAI.autoDetectContextLength": {
           "type": "boolean",
           "default": true,
@@ -530,6 +585,24 @@
           "minimum": 1,
           "maximum": 30,
           "description": "Code chunks added to the prompt for each @codebase search."
+        },
+        "localhostAI.nextEdit.enabled": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "After you pause editing, predict the follow-up edit (e.g. other uses of something you renamed) and show it on the affected lines. `Tab` applies it, `Esc` dismisses it. Sends the code around the cursor to your model after each pause."
+        },
+        "localhostAI.nextEdit.model": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Model for next-edit suggestions. Leave empty to use the active chat model. A fast, non-thinking coder model works best."
+        },
+        "localhostAI.nextEdit.debounceMs": {
+          "type": "integer",
+          "default": 800,
+          "minimum": 200,
+          "maximum": 5000,
+          "description": "How long to wait after the last keystroke before asking for a next-edit suggestion."
         }
       }
     },
@@ -574,6 +647,16 @@
         "key": "ctrl+alt+k",
         "mac": "cmd+alt+k",
         "when": "editorTextFocus"
+      },
+      {
+        "command": "localhostAI.acceptNextEdit",
+        "key": "tab",
+        "when": "editorTextFocus && localhostAI.nextEditVisible && !inlineSuggestionVisible && !suggestWidgetVisible && !inSnippetMode && !editorTabMovesFocus"
+      },
+      {
+        "command": "localhostAI.dismissNextEdit",
+        "key": "escape",
+        "when": "editorTextFocus && localhostAI.nextEditVisible && !suggestWidgetVisible"
       }
     ]
   },

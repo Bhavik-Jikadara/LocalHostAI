@@ -54,6 +54,7 @@ app.innerHTML = `
         <div class="model-menu-footer">
           <span id="modelFooterNote" class="muted"></span>
           <span class="spacer"></span>
+          <button class="link-btn" id="pullModel" title="Download a model with Ollama"><i class="codicon codicon-cloud-download"></i> Pull</button>
           <button class="link-btn" id="refresh" title="Re-scan Ollama, LM Studio, and custom servers"><i class="codicon codicon-refresh"></i> Refresh</button>
         </div>
       </div>
@@ -63,6 +64,7 @@ app.innerHTML = `
       <button data-mode="agent" title="Agent: reads files, proposes edits, and runs commands with your approval"><i class="codicon codicon-tools"></i> Agent</button>
     </div>
     <span class="spacer"></span>
+    <span id="meter" class="meter" hidden><span class="meter-bar"><span class="meter-fill"></span></span><span class="meter-text"></span></span>
     <button class="icon-btn" id="history" title="Chat history"><i class="codicon codicon-history"></i></button>
     <button class="icon-btn" id="exportChat" title="Export chat as Markdown"><i class="codicon codicon-markdown"></i></button>
     <button class="icon-btn" id="newChat" title="New chat"><i class="codicon codicon-add"></i></button>
@@ -154,8 +156,30 @@ function renderToolbar(): void {
   $('openInEditor').hidden = state.isEditorTab;
   input.placeholder =
     state.mode === 'agent'
-      ? 'Describe a task for the agent…'
-      : 'Ask about your code, or type / for commands';
+      ? 'Describe a task for the agent. Type @ to add files or symbols'
+      : 'Ask about your code. Type @ for files, symbols or @codebase; / for commands; paste images';
+  renderMeter();
+}
+
+/** Context meter: how much of the model's context window the chat uses. */
+function renderMeter(): void {
+  const meter = $<HTMLElement>('meter');
+  const m = state?.contextMeter;
+  if (!m) {
+    meter.hidden = true;
+    return;
+  }
+  const ratio = Math.min(1, m.used / m.limit);
+  const pct = Math.round(ratio * 100);
+  meter.hidden = false;
+  meter.classList.toggle('warn', ratio >= 0.75 && ratio < 0.9);
+  meter.classList.toggle('full', ratio >= 0.9);
+  (meter.querySelector('.meter-fill') as HTMLElement).style.width = `${Math.max(2, pct)}%`;
+  (meter.querySelector('.meter-text') as HTMLElement).textContent = `${m.estimated ? '~' : ''}${formatTokens(m.used)} / ${formatTokens(m.limit)}`;
+  meter.title =
+    `Context: ${m.estimated ? 'about ' : ''}${m.used.toLocaleString()} of ${m.limit.toLocaleString()} tokens (${pct}%)` +
+    (m.estimated ? ', estimated' : ', as counted by the server') +
+    (ratio >= 0.9 ? '.\nThe model will start forgetting earlier messages. Start a new chat to reset.' : '.');
 }
 
 function formatTokens(n: number): string {
@@ -245,6 +269,20 @@ function renderModelList(): void {
       (caps?.loaded ? '<span class="loaded-dot" title="Loaded in memory: answers start quickly"></span>' : '') +
       `<span class="model-caps">${capIcons(model, true)}</span>` +
       `<span class="model-meta">${escapeHtml(meta)}</span>`;
+    // Load / unload (Ollama can do both; LM Studio loads on first use).
+    const provider = model.key.slice(0, model.key.indexOf('::'));
+    if (provider === 'ollama' || (provider === 'lmstudio' && !caps?.loaded)) {
+      const btn = document.createElement('button');
+      btn.className = 'icon-btn model-load';
+      btn.title = caps?.loaded ? 'Unload from memory' : 'Load into memory now';
+      btn.innerHTML = `<i class="codicon ${caps?.loaded ? 'codicon-debug-stop' : 'codicon-play'}"></i>`;
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        send({ type: 'modelAction', action: caps?.loaded ? 'unload' : 'load', key: model.key });
+      });
+      row.appendChild(btn);
+    }
     row.addEventListener('mousedown', (e) => {
       e.preventDefault();
       chooseModel(model.key);
@@ -394,7 +432,7 @@ function renderChips(): void {
     const chip = document.createElement('span');
     chip.className = 'chip';
     chip.title = c.detail ?? c.label;
-    chip.innerHTML = `<i class="codicon ${chipIcon(c.kind)}"></i><span>${escapeHtml(
+    chip.innerHTML = `${chipLead(c)}<span>${escapeHtml(
       c.label
     )}</span><button class="chip-remove" title="Remove"><i class="codicon codicon-close"></i></button>`;
     chip.querySelector('button')?.addEventListener('click', () => send({ type: 'removeChip', id: c.id }));
@@ -403,7 +441,20 @@ function renderChips(): void {
 }
 
 function chipIcon(kind: ContextChip['kind']): string {
-  return kind === 'file' ? 'codicon-file' : kind === 'symbol' ? 'codicon-symbol-method' : 'codicon-selection';
+  return kind === 'file'
+    ? 'codicon-file'
+    : kind === 'symbol'
+      ? 'codicon-symbol-method'
+      : kind === 'image'
+        ? 'codicon-file-media'
+        : 'codicon-selection';
+}
+
+/** The chip's icon, or a small preview for images. */
+function chipLead(c: ContextChip): string {
+  return c.kind === 'image' && c.thumb && c.thumb.startsWith('data:image/')
+    ? `<img class="chip-thumb" src="${escapeHtml(c.thumb)}" alt="" />`
+    : `<i class="codicon ${chipIcon(c.kind)}"></i>`;
 }
 
 function renderHistory(): void {
@@ -509,7 +560,7 @@ function fillMessage(el: HTMLElement, message: UiMessage): void {
       chips.innerHTML = message.chips
         .map(
           (c) =>
-            `<span class="chip small"><i class="codicon ${chipIcon(c.kind)}"></i>${escapeHtml(
+            `<span class="chip small" title="${escapeHtml(c.detail ?? c.label)}">${chipLead(c)}${escapeHtml(
               c.label
             )}</span>`
         )
@@ -896,6 +947,102 @@ input.addEventListener('input', () => {
 });
 input.addEventListener('blur', () => setTimeout(hideMentionMenu, 150));
 
+// ---------------------------------------------------------------------------------------------
+// Images: paste or drop them into the composer (for vision models)
+
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** A small JPEG preview (at most 96 px) to show in chips; undefined if it can't be drawn. */
+function makeThumb(dataUrl: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, 96 / Math.max(img.width, img.height, 1));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(undefined);
+        return;
+      }
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      try {
+        resolve(canvas.toDataURL('image/jpeg', 0.7));
+      } catch {
+        resolve(undefined);
+      }
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = dataUrl;
+  });
+}
+
+async function attachImageFiles(files: File[]): Promise<void> {
+  for (const file of files) {
+    if (file.size > MAX_IMAGE_BYTES) {
+      hint.textContent = `${file.name || 'Image'} is over 8 MB, so it was not attached.`;
+      continue;
+    }
+    try {
+      const dataUrl = await readAsDataUrl(file);
+      const thumb = await makeThumb(dataUrl);
+      send({ type: 'attachImage', dataUrl, name: file.name || 'pasted image', thumb });
+    } catch {
+      hint.textContent = 'Could not read the image.';
+    }
+  }
+}
+
+function imageFiles(list: DataTransferItemList | undefined | null): File[] {
+  const files: File[] = [];
+  for (const item of Array.from(list ?? [])) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile();
+      if (file) {
+        files.push(file);
+      }
+    }
+  }
+  return files;
+}
+
+input.addEventListener('paste', (e) => {
+  const files = imageFiles(e.clipboardData?.items);
+  if (files.length > 0) {
+    e.preventDefault();
+    void attachImageFiles(files);
+  }
+});
+
+const composerEl = document.querySelector('.composer') as HTMLElement;
+composerEl.addEventListener('dragover', (e) => {
+  if (Array.from(e.dataTransfer?.items ?? []).some((i) => i.kind === 'file' && i.type.startsWith('image/'))) {
+    e.preventDefault();
+    composerEl.classList.add('drop-target');
+  }
+});
+composerEl.addEventListener('dragleave', () => composerEl.classList.remove('drop-target'));
+composerEl.addEventListener('drop', (e) => {
+  composerEl.classList.remove('drop-target');
+  const files = imageFiles(e.dataTransfer?.items);
+  if (files.length > 0) {
+    e.preventDefault();
+    void attachImageFiles(files);
+  }
+});
+
 input.addEventListener('keydown', (e) => {
   if (!mentionMenu.hidden && mentionItems.length > 0) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -951,6 +1098,10 @@ $('attachFile').addEventListener('click', () => send({ type: 'attachFile' }));
 $('attachSelection').addEventListener('click', () => send({ type: 'attachSelection' }));
 $('newChat').addEventListener('click', () => send({ type: 'newChat' }));
 $('refresh').addEventListener('click', () => send({ type: 'refreshModels' }));
+$('pullModel').addEventListener('click', () => {
+  closeModelMenu();
+  send({ type: 'modelAction', action: 'pull' });
+});
 $('settings').addEventListener('click', () => send({ type: 'openSettings' }));
 $('openInEditor').addEventListener('click', () => send({ type: 'openInEditor' }));
 $('history').addEventListener('click', () => {
@@ -1031,8 +1182,10 @@ window.addEventListener('message', (event: MessageEvent<ExtensionToWebview>) => 
     case 'busy':
       if (state) {
         state.busy = msg.busy;
+        state.contextMeter = msg.contextMeter;
       }
       renderBusy();
+      renderMeter();
       document.querySelectorAll<HTMLElement>('.msg.user .edit-btn').forEach((b) => (b.hidden = msg.busy));
       if (!msg.busy) {
         input.focus();

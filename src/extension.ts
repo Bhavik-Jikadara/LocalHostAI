@@ -4,9 +4,12 @@ import { registerChatActionCommand } from './chat/pendingActions';
 import { ChatEngine } from './chatView/chatEngine';
 import { ChatViewManager } from './chatView/chatViews';
 import { runInlineChat } from './commands/inlineChat';
+import { registerModelCommands } from './commands/manageModels';
 import { registerAllCommands } from './commands/registerCommands';
 import { LocalHostInlineCompletionProvider } from './completions/inlineCompletionProvider';
+import { getSettings } from './config/settings';
 import { registerEditPreview } from './edits/editPreview';
+import { NextEditController } from './edits/nextEditController';
 import { LocalHostCodeActionProvider } from './providers/codeActionProvider';
 import { LocalLanguageModelProvider } from './providers/languageModelProvider';
 import { ApiKeyStore } from './services/apiKeyStore';
@@ -28,8 +31,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const registry = new ModelRegistry(context, discovery);
   const modelInfo = new ModelInfoService(discovery, registry, logger);
   const statusBar = new StatusBarController(discovery, registry);
-  const inlineStatus = new InlineCompletionStatus();
-  const inlineProvider = new LocalHostInlineCompletionProvider(registry, logger);
+  const inlineProvider = new LocalHostInlineCompletionProvider(registry, modelInfo, logger);
+  const inlineStatus = new InlineCompletionStatus(inlineProvider);
 
   const services: ExtensionServices = { context, discovery, registry, modelInfo, apiKeys, logger };
 
@@ -43,6 +46,7 @@ export function activate(context: vscode.ExtensionContext): void {
     inlineStatus,
     inlineProvider,
     ...registerAllCommands(services),
+    ...registerModelCommands(services),
     ...registerEditPreview(),
     registerChatActionCommand(),
     vscode.languages.registerInlineCompletionItemProvider(
@@ -56,6 +60,8 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     LocalLanguageModelProvider.register(services)
   );
+
+  context.subscriptions.push(new NextEditController(services));
 
   // Chat panel (sidebar + editor tabs) and inline chat.
   const chatEngine = new ChatEngine(services);
@@ -73,6 +79,7 @@ export function activate(context: vscode.ExtensionContext): void {
       (await chatViews.showSidebar()).attachSelection()
     ),
     vscode.commands.registerCommand('localhostAI.inlineChat', () => runInlineChat(services)),
+    vscode.commands.registerCommand('localhostAI.selectCompletionModel', () => selectCompletionModel(services, inlineProvider)),
     vscode.commands.registerCommand('localhostAI.indexCodebase', () => indexCodebase(chatEngine, logger)),
     vscode.commands.registerCommand('localhostAI.clearCodebaseIndex', async () => {
       for (const folder of vscode.workspace.workspaceFolders ?? []) {
@@ -114,6 +121,57 @@ export function activate(context: vscode.ExtensionContext): void {
   // Load the stored API key before the first probe so authenticated custom servers are detected.
   // Discovery itself stays non-blocking so editor startup is never delayed.
   void apiKeys.load().finally(() => discovery.refreshServers());
+}
+
+/** Lets the user pin the model used for inline completions (or go back to automatic). */
+async function selectCompletionModel(
+  services: ExtensionServices,
+  provider: LocalHostInlineCompletionProvider
+): Promise<void> {
+  const current = getSettings().inlineCompletions.model;
+  const chosen = provider.completionModel();
+  type Item = vscode.QuickPickItem & { value?: string };
+  const toItem = (m: (typeof all)[number]): Item => ({
+    label: m.id,
+    description: [m.providerLabel, m.caps.parameterSize, m.caps.loaded ? 'loaded' : undefined].filter(Boolean).join(' · '),
+    value: `${m.providerId}:${m.id}`,
+    picked: current === `${m.providerId}:${m.id}` || current === m.id,
+  });
+  const all = services.modelInfo.chatModels().sort((a, b) => a.id.localeCompare(b.id));
+  const fim = all.filter((m) => m.caps.fim);
+  const other = all.filter((m) => !m.caps.fim);
+  const items: Item[] = [
+    {
+      label: '$(sparkle) Automatic',
+      description: chosen && !current ? `now ${chosen.id}` : undefined,
+      detail: 'The best small model that supports fill-in-the-middle',
+      value: '',
+      picked: !current,
+    },
+    ...(fim.length ? [{ label: 'Fill-in-the-middle models', kind: vscode.QuickPickItemKind.Separator }, ...fim.map(toItem)] : []),
+    ...(other.length
+      ? [{ label: 'Other models (may not support autocomplete)', kind: vscode.QuickPickItemKind.Separator }, ...other.map(toItem)]
+      : []),
+  ];
+  const picked = await vscode.window.showQuickPick(items, {
+    title: 'LocalHost AI: Autocomplete Model',
+    placeHolder: 'Small coder models (e.g. qwen2.5-coder:1.5b) are fastest',
+    matchOnDescription: true,
+  });
+  if (!picked || picked.value === undefined) {
+    return;
+  }
+  await vscode.workspace
+    .getConfiguration('localhostAI')
+    .update('inlineCompletions.model', picked.value, vscode.ConfigurationTarget.Global);
+  if (!getSettings().inlineCompletions.enabled) {
+    const on = await vscode.window.showInformationMessage('Inline completions are off.', 'Turn On');
+    if (on) {
+      await vscode.workspace
+        .getConfiguration('localhostAI')
+        .update('inlineCompletions.enabled', true, vscode.ConfigurationTarget.Global);
+    }
+  }
 }
 
 /** Builds or refreshes the @codebase index for every workspace folder, with progress. */

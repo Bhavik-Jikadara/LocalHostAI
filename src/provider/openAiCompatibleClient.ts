@@ -1,5 +1,5 @@
 import { classifyHttpError, classifyNetworkError, LocalHostAiError } from './errors';
-import { parseSseStreamDetailed, StreamErrorEvent } from './sseParser';
+import { extractUsage, parseSseStreamDetailed, StreamErrorEvent } from './sseParser';
 import { extractTextToolCalls, ToolCallAccumulator } from './toolCalls';
 import type {
   ChatCompletionRequest,
@@ -9,6 +9,7 @@ import type {
   DiscoveredModel,
   ServerEndpoint,
   StreamCallbacks,
+  TokenUsage,
 } from './types';
 import type { Logger } from '../utils/logger';
 
@@ -127,9 +128,14 @@ export class OpenAiCompatibleClient {
       max_tokens: request.maxTokens,
       stream: true,
     };
+    // Ollama and LM Studio report token usage in the last chunk when asked; other servers may
+    // reject unknown fields, so only ask the ones known to support it.
+    if (this.endpoint.id !== 'custom') {
+      body.stream_options = { include_usage: true };
+    }
     if (hasTools) {
       body.tools = request.tools;
-      body.tool_choice = 'auto';
+      body.tool_choice = request.toolChoice ?? 'auto';
     }
 
     return this.runWithTimeout(
@@ -153,13 +159,18 @@ export class OpenAiCompatibleClient {
         }
 
         const accumulator = new ToolCallAccumulator();
+        let usage: TokenUsage | undefined;
+        const onPayload = (payload: unknown): void => {
+          accumulator.push(payload);
+          usage = extractUsage(payload) ?? usage;
+        };
         let content: string;
         let finishReason: string | undefined;
         if (!response.body) {
           const fallback = (await response.json().catch(() => null)) as OpenAiCompletionResponse | null;
           content = fallback?.choices?.[0]?.message?.content ?? '';
           finishReason = fallback?.choices?.[0]?.finish_reason ?? undefined;
-          accumulator.push(fallback);
+          onPayload(fallback);
           if (content) {
             callbacks.onToken(content);
           }
@@ -169,7 +180,7 @@ export class OpenAiCompatibleClient {
               response.body,
               callbacks.onToken,
               signal,
-              (payload) => accumulator.push(payload),
+              onPayload,
               touch
             );
             content = streamed.text;
@@ -200,7 +211,7 @@ export class OpenAiCompatibleClient {
           content = parsed.text;
           toolCalls = parsed.toolCalls;
         }
-        return { content, toolCalls, finishReason, truncated: finishReason === 'length' };
+        return { content, toolCalls, finishReason, truncated: finishReason === 'length', usage };
       }
     );
   }
@@ -383,6 +394,13 @@ export class OpenAiCompatibleClient {
 /** Omits optional fields servers may reject when empty (e.g. `tool_calls: []`). */
 function serializeMessage(message: ChatMessage): Record<string, unknown> {
   const out: Record<string, unknown> = { role: message.role, content: message.content };
+  if (message.images && message.images.length > 0) {
+    // OpenAI vision format, accepted by Ollama, LM Studio, llama.cpp and vLLM.
+    out.content = [
+      { type: 'text', text: message.content },
+      ...message.images.map((url) => ({ type: 'image_url', image_url: { url } })),
+    ];
+  }
   if (message.tool_calls && message.tool_calls.length > 0) {
     out.tool_calls = message.tool_calls;
   }

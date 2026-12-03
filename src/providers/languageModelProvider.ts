@@ -1,8 +1,10 @@
 import * as vscode from 'vscode';
 import { getConfiguredEndpoints, getSettings, resolveModelParameters } from '../config/settings';
 import { estimateTokens } from '../context/tokenBudget';
+import { toImageDataUrl } from '../context/media';
 import { OpenAiCompatibleClient } from '../provider/openAiCompatibleClient';
-import type { ChatMessage, ChatRole, DiscoveredModel } from '../provider/types';
+import { parseToolArguments, TextToolCallGuard } from '../provider/toolCalls';
+import type { ChatMessage, DiscoveredModel, ToolDefinition } from '../provider/types';
 import type { ExtensionServices } from '../services/llmSession';
 
 export const LM_VENDOR = 'localhostai';
@@ -82,6 +84,7 @@ export class LocalLanguageModelProvider implements vscode.LanguageModelChatProvi
 
     // Embedding models cannot chat, so they are not offered to Copilot Chat.
     return modelInfo.chatModels().map((model) => {
+      const caps = model.caps;
       const detected = modelInfo.getDetectedContextLength(model.providerId, model.id);
       const params = resolveModelParameters(model.providerId, model.id, settings, detected);
       return {
@@ -93,7 +96,9 @@ export class LocalLanguageModelProvider implements vscode.LanguageModelChatProvi
         tooltip: `${model.providerLabel} — ${model.baseUrl} (runs locally)`,
         maxInputTokens: Math.max(256, params.contextLength - params.maxResponseTokens),
         maxOutputTokens: params.maxResponseTokens,
-        capabilities: {},
+        // Tool calling lets Copilot Chat's agent mode use the model; "unknown" (custom servers)
+        // is offered too, and a server that rejects tools reports a clear error.
+        capabilities: { toolCalling: caps.tools !== 'none', imageInput: caps.vision },
         providerId: model.providerId,
         modelId: model.id,
       };
@@ -103,7 +108,7 @@ export class LocalLanguageModelProvider implements vscode.LanguageModelChatProvi
   public async provideLanguageModelChatResponse(
     model: LocalModelInfo,
     messages: readonly vscode.LanguageModelChatRequestMessage[],
-    _options: vscode.ProvideLanguageModelChatResponseOptions,
+    options: vscode.ProvideLanguageModelChatResponseOptions,
     progress: vscode.Progress<vscode.LanguageModelResponsePart>,
     token: vscode.CancellationToken
   ): Promise<void> {
@@ -116,20 +121,49 @@ export class LocalLanguageModelProvider implements vscode.LanguageModelChatProvi
     const detected = this.services.modelInfo.getDetectedContextLength(model.providerId, model.modelId);
     const params = resolveModelParameters(model.providerId, model.modelId, settings, detected);
 
+    const tools: ToolDefinition[] = (options.tools ?? []).map((tool) => ({
+      type: 'function',
+      function: {
+        name: tool.name,
+        description: tool.description,
+        parameters: (tool.inputSchema as Record<string, unknown> | undefined) ?? { type: 'object', properties: {} },
+      },
+    }));
+    const guard = tools.length > 0 ? new TextToolCallGuard() : undefined;
+    const report = (text: string): void => {
+      if (text) {
+        progress.report(new vscode.LanguageModelTextPart(text));
+      }
+    };
+
     const controller = new AbortController();
     const sub = token.onCancellationRequested(() => controller.abort());
     try {
-      await new OpenAiCompatibleClient(endpoint, this.services.logger).streamChatCompletions(
+      const result = await new OpenAiCompatibleClient(endpoint, this.services.logger).streamChat(
         {
           model: model.modelId,
-          messages: messages.map(toChatMessage).filter((m) => m.content.length > 0),
+          messages: toChatMessages(messages),
           temperature: params.temperature,
           maxTokens: params.maxResponseTokens,
+          tools: tools.length > 0 ? tools : undefined,
+          toolChoice: tools.length > 0 && options.toolMode === vscode.LanguageModelChatToolMode.Required ? 'required' : undefined,
           signal: controller.signal,
           timeoutMs: settings.requestTimeoutMs,
         },
-        { onToken: (text) => progress.report(new vscode.LanguageModelTextPart(text)) }
+        { onToken: (text) => report(guard ? guard.push(text) : text) }
       );
+      if (guard) {
+        report(guard.finish(result.content));
+      }
+      for (const call of result.toolCalls) {
+        let input: Record<string, unknown>;
+        try {
+          input = parseToolArguments(call.function.arguments);
+        } catch {
+          input = {};
+        }
+        progress.report(new vscode.LanguageModelToolCallPart(call.id, call.function.name, input));
+      }
     } finally {
       sub.dispose();
     }
@@ -143,20 +177,85 @@ export class LocalLanguageModelProvider implements vscode.LanguageModelChatProvi
   }
 }
 
-function toChatMessage(message: vscode.LanguageModelChatRequestMessage): ChatMessage {
-  // 1 = User, 2 = Assistant; newer VS Code builds may also send 3 = System.
-  const roleNumber = message.role as number;
-  const role: ChatRole = roleNumber === 2 ? 'assistant' : roleNumber === 3 ? 'system' : 'user';
-  return { role, content: messageText(message) };
+/**
+ * Converts VS Code chat messages to OpenAI-style messages: assistant tool calls become
+ * `tool_calls`, tool results become `tool` messages, and images become data URLs.
+ */
+export function toChatMessages(messages: readonly vscode.LanguageModelChatRequestMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  for (const message of messages) {
+    // 1 = User, 2 = Assistant; newer VS Code builds may also send 3 = System.
+    const roleNumber = message.role as number;
+    let text = '';
+    const images: string[] = [];
+    const toolCalls: NonNullable<ChatMessage['tool_calls']> = [];
+    const toolResults: ChatMessage[] = [];
+    for (const part of message.content) {
+      if (part instanceof vscode.LanguageModelTextPart) {
+        text += part.value;
+      } else if (part instanceof vscode.LanguageModelToolCallPart) {
+        toolCalls.push({
+          id: part.callId,
+          type: 'function',
+          function: { name: part.name, arguments: JSON.stringify(part.input ?? {}) },
+        });
+      } else if (part instanceof vscode.LanguageModelToolResultPart) {
+        toolResults.push({ role: 'tool', tool_call_id: part.callId, content: partsText(part.content) || '(no output)' });
+      } else if (isDataPart(part) && part.mimeType.startsWith('image/')) {
+        images.push(toImageDataUrl(part.mimeType, part.data));
+      } else if (isDataPart(part)) {
+        text += dataText(part);
+      } else if (part && typeof part === 'object' && 'value' in part && typeof part.value === 'string') {
+        text += part.value;
+      }
+    }
+    if (roleNumber === 2) {
+      if (text || toolCalls.length > 0) {
+        out.push({ role: 'assistant', content: text, tool_calls: toolCalls.length > 0 ? toolCalls : undefined });
+      }
+      continue;
+    }
+    // Tool results must directly follow the assistant message that called the tools.
+    out.push(...toolResults);
+    if (text || images.length > 0) {
+      out.push({ role: roleNumber === 3 ? 'system' : 'user', content: text, images: images.length > 0 ? images : undefined });
+    }
+  }
+  return out;
 }
 
-function messageText(message: vscode.LanguageModelChatRequestMessage): string {
-  return message.content
+function isDataPart(part: unknown): part is { mimeType: string; data: Uint8Array } {
+  return (
+    Boolean(part) &&
+    typeof part === 'object' &&
+    typeof (part as { mimeType?: unknown }).mimeType === 'string' &&
+    (part as { data?: unknown }).data instanceof Uint8Array
+  );
+}
+
+function dataText(part: { mimeType: string; data: Uint8Array }): string {
+  return /^(text\/|application\/json)/.test(part.mimeType) ? new TextDecoder().decode(part.data) : '';
+}
+
+function partsText(parts: readonly unknown[]): string {
+  return parts
     .map((part) => {
-      if (part && typeof part === 'object' && 'value' in part && typeof part.value === 'string') {
+      if (part instanceof vscode.LanguageModelTextPart) {
         return part.value;
+      }
+      if (isDataPart(part)) {
+        return dataText(part);
+      }
+      if (part && typeof part === 'object' && 'value' in part && typeof (part as { value: unknown }).value === 'string') {
+        return (part as { value: string }).value;
       }
       return '';
     })
     .join('');
+}
+
+function messageText(message: vscode.LanguageModelChatRequestMessage): string {
+  return toChatMessages([message])
+    .map((m) => [m.content, ...(m.tool_calls ?? []).map((c) => `${c.function.name}(${c.function.arguments})`)].join(' '))
+    .join('\n');
 }

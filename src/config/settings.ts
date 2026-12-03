@@ -28,6 +28,9 @@ export interface InlineCompletionSettings {
   enabled: boolean;
   debounceMs: number;
   maxTokens: number;
+  /** "provider:model" or "model"; empty picks the best FIM-capable model. */
+  model: string;
+  crossFileContext: boolean;
 }
 
 export interface ExtensionSettings {
@@ -73,6 +76,8 @@ export function getSettings(): ExtensionSettings {
       enabled: cfg.get<boolean>('inlineCompletions.enabled', false),
       debounceMs: clampInt(cfg.get<number>('inlineCompletions.debounceMs', 400), 100, 3000),
       maxTokens: clampInt(cfg.get<number>('inlineCompletions.maxTokens', 128), 16, 512),
+      model: cfg.get<string>('inlineCompletions.model', '').trim(),
+      crossFileContext: cfg.get<boolean>('inlineCompletions.crossFileContext', true),
     },
     previewEdits: cfg.get<boolean>('previewEdits', true),
     autoDetectContextLength: cfg.get<boolean>('autoDetectContextLength', true),

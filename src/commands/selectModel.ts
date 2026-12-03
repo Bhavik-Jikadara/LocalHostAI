@@ -7,7 +7,7 @@ import type { ServerDiscoveryService } from '../services/serverDiscovery';
 
 type PickerItem =
   | (vscode.QuickPickItem & { kindType: 'model'; model: DiscoveredModel })
-  | (vscode.QuickPickItem & { kindType: 'action'; action: 'refresh' | 'settings' | 'check' });
+  | (vscode.QuickPickItem & { kindType: 'action'; action: 'refresh' | 'settings' | 'check' | 'pull' | 'load' | 'unload' });
 
 /**
  * Displays a unified QuickPick merging models across Ollama, LM Studio, and any custom endpoint.
@@ -68,6 +68,15 @@ export async function showModelPicker(
       break;
     case 'check':
       await vscode.commands.executeCommand('localhostAI.checkServers');
+      break;
+    case 'pull':
+      await vscode.commands.executeCommand('localhostAI.pullModel');
+      break;
+    case 'load':
+      await vscode.commands.executeCommand('localhostAI.loadModel');
+      break;
+    case 'unload':
+      await vscode.commands.executeCommand('localhostAI.unloadModel');
       break;
     case 'settings':
       await vscode.commands.executeCommand('workbench.action.openSettings', 'localhostAI');
@@ -139,6 +148,34 @@ function buildPickerItems(
     });
   }
 
+  const ollamaOnline = statuses.some((s) => s.endpoint.id === 'ollama' && s.state === 'online');
+  if (ollamaOnline) {
+    items.push({
+      kindType: 'action',
+      action: 'pull',
+      label: '$(cloud-download) Pull a model…',
+      description: 'Download a model with Ollama',
+    });
+  }
+  const anyLoaded = statuses.some((s) =>
+    s.models.some((m) => s.endpoint.id === 'ollama' && modelInfo.getCapabilities(m.providerId, m.id).loaded)
+  );
+  if (totalModels > 0) {
+    items.push({
+      kindType: 'action',
+      action: 'load',
+      label: '$(play) Load a model into memory…',
+      description: 'So its first answer starts quickly',
+    });
+  }
+  if (anyLoaded) {
+    items.push({
+      kindType: 'action',
+      action: 'unload',
+      label: '$(debug-stop) Unload a model…',
+      description: 'Free the memory a loaded Ollama model uses',
+    });
+  }
   items.push(
     {
       kindType: 'action',
