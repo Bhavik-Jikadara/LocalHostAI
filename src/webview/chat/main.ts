@@ -1,7 +1,9 @@
 import type {
   ChatMode,
   CodeActionType,
+  ContextChip,
   ExtensionToWebview,
+  MentionItem,
   ModelOption,
   UiError,
   UiErrorAction,
@@ -10,6 +12,7 @@ import type {
   ViewState,
   WebviewToExtension,
 } from '../../chatView/protocol';
+import { activeMention } from '../../codebase/mentions';
 import { diffHtml, escapeHtml, renderMarkdown } from './markdown';
 
 declare function acquireVsCodeApi(): {
@@ -26,6 +29,10 @@ const messageElements = new Map<string, HTMLElement>();
 const pendingRenders = new Set<string>();
 let renderScheduled = false;
 let slashIndex = 0;
+let mentionItems: MentionItem[] = [];
+let mentionIndex = 0;
+let mentionRequest = 0;
+let mentionTimer: ReturnType<typeof setTimeout> | undefined;
 let lastSentText = '';
 
 // ---------------------------------------------------------------------------------------------
@@ -66,10 +73,11 @@ app.innerHTML = `
   <main id="messages" class="messages" aria-live="polite"></main>
   <footer class="composer-area">
     <div id="slashMenu" class="slash-menu" hidden></div>
+    <div id="mentionMenu" class="slash-menu mention-menu" role="listbox" hidden></div>
     <div id="notice" class="notice" hidden></div>
     <div id="chips" class="chips"></div>
     <div class="composer">
-      <textarea id="input" rows="1" placeholder="Ask about your code, or type / for commands"></textarea>
+      <textarea id="input" rows="1" placeholder="Ask about your code. Type @ to add files, symbols or @codebase; / for commands"></textarea>
       <div class="composer-bar">
         <button class="icon-btn" id="attachFile" title="Attach files"><i class="codicon codicon-attach"></i></button>
         <button class="icon-btn" id="attachSelection" title="Attach current selection"><i class="codicon codicon-selection"></i></button>
@@ -94,6 +102,7 @@ const input = $<HTMLTextAreaElement>('input');
 const chipsEl = $<HTMLElement>('chips');
 const historyPanel = $<HTMLElement>('historyPanel');
 const slashMenu = $<HTMLElement>('slashMenu');
+const mentionMenu = $<HTMLElement>('mentionMenu');
 const sendBtn = $<HTMLButtonElement>('send');
 const stopBtn = $<HTMLButtonElement>('stop');
 const hint = $<HTMLElement>('hint');
@@ -385,12 +394,16 @@ function renderChips(): void {
     const chip = document.createElement('span');
     chip.className = 'chip';
     chip.title = c.detail ?? c.label;
-    chip.innerHTML = `<i class="codicon ${c.kind === 'file' ? 'codicon-file' : 'codicon-selection'}"></i><span>${escapeHtml(
+    chip.innerHTML = `<i class="codicon ${chipIcon(c.kind)}"></i><span>${escapeHtml(
       c.label
     )}</span><button class="chip-remove" title="Remove"><i class="codicon codicon-close"></i></button>`;
     chip.querySelector('button')?.addEventListener('click', () => send({ type: 'removeChip', id: c.id }));
     chipsEl.appendChild(chip);
   }
+}
+
+function chipIcon(kind: ContextChip['kind']): string {
+  return kind === 'file' ? 'codicon-file' : kind === 'symbol' ? 'codicon-symbol-method' : 'codicon-selection';
 }
 
 function renderHistory(): void {
@@ -496,7 +509,7 @@ function fillMessage(el: HTMLElement, message: UiMessage): void {
       chips.innerHTML = message.chips
         .map(
           (c) =>
-            `<span class="chip small"><i class="codicon ${c.kind === 'file' ? 'codicon-file' : 'codicon-selection'}"></i>${escapeHtml(
+            `<span class="chip small"><i class="codicon ${chipIcon(c.kind)}"></i>${escapeHtml(
               c.label
             )}</span>`
         )
@@ -543,6 +556,23 @@ function fillMessage(el: HTMLElement, message: UiMessage): void {
     el.appendChild(renderErrorCard(message.error, isLastAssistant(message)));
   }
 
+  if (message.checkpoint && !message.pending && message.checkpoint.files.length > 0) {
+    const cp = message.checkpoint;
+    const bar = document.createElement('div');
+    bar.className = `checkpoint${cp.reverted ? ' reverted' : ''}`;
+    const count = `${cp.files.length} file${cp.files.length === 1 ? '' : 's'}`;
+    bar.title = cp.files.join('\n');
+    if (cp.reverted) {
+      bar.innerHTML = `<i class="codicon codicon-discard"></i><span>Changes to ${count} undone</span>`;
+    } else {
+      bar.innerHTML =
+        `<i class="codicon codicon-git-commit"></i><span>Changed ${count}</span><span class="spacer"></span>` +
+        '<button class="link-btn" title="Restore these files to how they were before this turn (and any later agent turns)"><i class="codicon codicon-discard"></i> Undo</button>';
+      bar.querySelector('button')?.addEventListener('click', () => send({ type: 'revertCheckpoint', messageId: message.id }));
+    }
+    el.appendChild(bar);
+  }
+
   if (!message.pending && isLastAssistant(message)) {
     const actions = document.createElement('div');
     actions.className = 'msg-actions';
@@ -565,6 +595,11 @@ const TOOL_ICONS: Record<string, string> = {
   edit_file: 'codicon-edit',
   write_file: 'codicon-new-file',
   run_command: 'codicon-terminal',
+  get_diagnostics: 'codicon-warning',
+  find_symbols: 'codicon-symbol-method',
+  rename_symbol: 'codicon-symbol-key',
+  delete_file: 'codicon-trash',
+  codebase_search: 'codicon-search-fuzzy',
 };
 
 function renderTool(tool: UiToolCall): HTMLElement {
@@ -595,6 +630,9 @@ function renderTool(tool: UiToolCall): HTMLElement {
     if (tool.diff) {
       box.insertAdjacentHTML('beforeend', diffHtml(tool.diff));
     }
+    if (tool.detail) {
+      box.insertAdjacentHTML('beforeend', `<pre class="approval-detail">${escapeHtml(tool.detail)}</pre>`);
+    }
     if (tool.command) {
       box.insertAdjacentHTML(
         'beforeend',
@@ -603,7 +641,7 @@ function renderTool(tool: UiToolCall): HTMLElement {
     }
     const buttons = document.createElement('div');
     buttons.className = 'approval-buttons';
-    const label = tool.command ? 'Run' : 'Apply';
+    const label = tool.command ? 'Run' : tool.name === 'delete_file' ? 'Delete' : 'Apply';
     buttons.innerHTML =
       `<button class="primary" data-decision="approve"><i class="codicon codicon-check"></i> ${label}</button>` +
       '<button class="secondary" data-decision="reject"><i class="codicon codicon-close"></i> Reject</button>' +
@@ -740,6 +778,7 @@ function submit(): void {
   input.value = '';
   autoResize();
   hideSlashMenu();
+  hideMentionMenu();
 }
 
 function slashMatches(): Array<{ name: string; description: string }> {
@@ -785,12 +824,97 @@ function chooseSlash(name: string): void {
   input.focus();
 }
 
+// ---------------------------------------------------------------------------------------------
+// @-mentions: files, symbols, and @codebase
+
+function updateMention(): void {
+  const mention = activeMention(input.value, input.selectionStart ?? input.value.length);
+  if (!mention) {
+    hideMentionMenu();
+    return;
+  }
+  if (mentionTimer) {
+    clearTimeout(mentionTimer);
+  }
+  mentionTimer = setTimeout(() => {
+    send({ type: 'mentionQuery', query: mention.query, requestId: ++mentionRequest });
+  }, 120);
+}
+
+function renderMentionMenu(): void {
+  if (mentionItems.length === 0) {
+    hideMentionMenu();
+    return;
+  }
+  mentionIndex = Math.min(mentionIndex, mentionItems.length - 1);
+  mentionMenu.innerHTML = '';
+  mentionItems.forEach((item, i) => {
+    const row = document.createElement('div');
+    row.className = `slash-item${i === mentionIndex ? ' selected' : ''}`;
+    row.setAttribute('role', 'option');
+    row.innerHTML =
+      `<i class="codicon codicon-${escapeHtml(item.icon ?? 'file')}"></i>` +
+      `<span class="slash-name">${item.kind === 'codebase' ? '@codebase' : escapeHtml(item.label)}</span>` +
+      `<span class="slash-desc">${escapeHtml(item.detail ?? '')}</span>`;
+    row.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      chooseMention(item);
+    });
+    mentionMenu.appendChild(row);
+  });
+  mentionMenu.hidden = false;
+  hideSlashMenu();
+}
+
+function hideMentionMenu(): void {
+  mentionMenu.hidden = true;
+  mentionItems = [];
+  mentionIndex = 0;
+}
+
+function chooseMention(item: MentionItem): void {
+  const caret = input.selectionStart ?? input.value.length;
+  const mention = activeMention(input.value, caret);
+  if (mention) {
+    const insert = item.kind === 'codebase' ? '@codebase ' : '';
+    input.value = input.value.slice(0, mention.start) + insert + input.value.slice(caret);
+    const pos = mention.start + insert.length;
+    input.setSelectionRange(pos, pos);
+  }
+  if (item.kind !== 'codebase') {
+    send({ type: 'addMention', item });
+  }
+  hideMentionMenu();
+  autoResize();
+  input.focus();
+}
+
 input.addEventListener('input', () => {
   autoResize();
   updateSlashMenu();
+  updateMention();
 });
+input.addEventListener('blur', () => setTimeout(hideMentionMenu, 150));
 
 input.addEventListener('keydown', (e) => {
+  if (!mentionMenu.hidden && mentionItems.length > 0) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      mentionIndex = (mentionIndex + (e.key === 'ArrowDown' ? 1 : mentionItems.length - 1)) % mentionItems.length;
+      renderMentionMenu();
+      return;
+    }
+    if ((e.key === 'Enter' || e.key === 'Tab') && mentionItems[mentionIndex]) {
+      e.preventDefault();
+      chooseMention(mentionItems[mentionIndex]);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      hideMentionMenu();
+      return;
+    }
+  }
   if (!slashMenu.hidden) {
     const matches = slashMatches();
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -927,6 +1051,14 @@ window.addEventListener('message', (event: MessageEvent<ExtensionToWebview>) => 
       break;
     case 'focusInput':
       input.focus();
+      break;
+    case 'mentionResults':
+      // Ignore stale answers, and answers that arrive after the mention was finished.
+      if (msg.requestId === mentionRequest && activeMention(input.value, input.selectionStart ?? input.value.length)) {
+        mentionItems = msg.items;
+        mentionIndex = 0;
+        renderMentionMenu();
+      }
       break;
   }
 });

@@ -2,7 +2,7 @@
   "name": "localhost-ai",
   "displayName": "LocalHost AI",
   "description": "Use local models from Ollama, LM Studio, or any OpenAI-compatible server directly in VS Code. Everything stays on localhost, with no telemetry.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "LocalHostAI",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -162,6 +162,21 @@
       {
         "command": "localhostAI.inlineChat",
         "title": "Inline Chat (Edit at Cursor)",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.indexCodebase",
+        "title": "Index Codebase for @codebase",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.clearCodebaseIndex",
+        "title": "Clear Codebase Index",
+        "category": "LocalHost AI"
+      },
+      {
+        "command": "localhostAI.createProjectRules",
+        "title": "Create Project Rules (AGENTS.md)",
         "category": "LocalHost AI"
       }
     ],
@@ -483,6 +498,38 @@
           "minimum": 5000,
           "maximum": 600000,
           "description": "Agent mode: timeout for each approved terminal command."
+        },
+        "localhostAI.projectRules.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Add the workspace's `AGENTS.md`, `.localhostai/rules.md` and `.localhostai/rules/*.md` to every chat, agent and edit request. Ignored in Restricted Mode."
+        },
+        "localhostAI.projectRules.maxChars": {
+          "type": "integer",
+          "default": 6000,
+          "minimum": 500,
+          "maximum": 32000,
+          "description": "Most characters of project rules added to the system prompt."
+        },
+        "localhostAI.codebase.embeddingModel": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Embedding model for `@codebase` search, e.g. `nomic-embed-text` or `bge-m3`. Leave empty to pick the best installed embedding model automatically."
+        },
+        "localhostAI.codebase.maxFiles": {
+          "type": "integer",
+          "default": 3000,
+          "minimum": 50,
+          "maximum": 20000,
+          "description": "Most files indexed per workspace folder for @codebase search."
+        },
+        "localhostAI.codebase.topK": {
+          "type": "integer",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 30,
+          "description": "Code chunks added to the prompt for each @codebase search."
         }
       }
     },

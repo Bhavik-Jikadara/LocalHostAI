@@ -5,11 +5,13 @@ import {
   type EffectiveModelParams,
   type ExtensionSettings,
 } from '../config/settings';
+import { withProjectRules } from '../context/projectRules';
 import { LocalHostAiError } from '../provider/errors';
 import { OpenAiCompatibleClient } from '../provider/openAiCompatibleClient';
 import type { ChatMessage, ServerEndpoint } from '../provider/types';
 import type { Logger } from '../utils/logger';
 import type { ApiKeyStore } from './apiKeyStore';
+import { folderFor, loadProjectRules } from './projectRules';
 import type { ModelInfoService } from './modelInfoService';
 import type { ActiveModelSelection, ModelRegistry } from './modelRegistry';
 import type { ServerDiscoveryService } from './serverDiscovery';
@@ -68,6 +70,8 @@ export async function resolveActiveModel(
   const detected = await modelInfo.ensureDetected(model);
   const settings = getSettings();
   const params = resolveModelParameters(model.providerId, model.modelId, settings, detected);
+  // Team conventions from AGENTS.md / .localhostai/rules apply to every request.
+  params.systemPrompt = withProjectRules(params.systemPrompt, await loadProjectRules(folderFor(vscode.window.activeTextEditor)));
   return { model, endpoint, params, settings };
 }
 

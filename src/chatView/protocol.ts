@@ -7,7 +7,7 @@ export type ChatMode = 'ask' | 'agent';
 
 export interface ContextChip {
   id: string;
-  kind: 'file' | 'selection';
+  kind: 'file' | 'selection' | 'symbol';
   label: string;
   detail?: string;
 }
@@ -29,6 +29,8 @@ export interface UiToolCall {
   command?: string;
   /** Whether "Open Diff" is available (pending edit approvals). */
   canOpenDiff?: boolean;
+  /** Plain-text description for approvals without a diff (delete, rename). */
+  detail?: string;
 }
 
 export type UiPart = { kind: 'text'; text: string } | { kind: 'tool'; tool: UiToolCall };
@@ -45,6 +47,8 @@ export interface UiMessage {
   error?: UiError | string;
   /** True while an assistant message is still streaming. */
   pending?: boolean;
+  /** Files an agent turn changed, which "Undo" restores. */
+  checkpoint?: { files: string[]; reverted?: boolean };
 }
 
 export interface ConversationSummary {
@@ -134,6 +138,17 @@ export interface ViewState {
   modelNotice?: ModelNotice;
 }
 
+/** An entry in the composer's @-mention menu. */
+export interface MentionItem {
+  kind: 'codebase' | 'file' | 'symbol';
+  label: string;
+  detail?: string;
+  /** codebase: ''. file: URI string. symbol: JSON of { uri, line, name }. */
+  value: string;
+  /** Codicon name without the "codicon-" prefix. */
+  icon?: string;
+}
+
 export type CodeActionType = 'copy' | 'insert' | 'apply' | 'newFile';
 
 export type WebviewToExtension =
@@ -158,6 +173,9 @@ export type WebviewToExtension =
   | { type: 'openInEditor' }
   | { type: 'errorAction'; action: UiErrorAction }
   | { type: 'editMessage'; messageId: string }
+  | { type: 'revertCheckpoint'; messageId: string }
+  | { type: 'mentionQuery'; query: string; requestId: number }
+  | { type: 'addMention'; item: MentionItem }
   | { type: 'exportChat' };
 
 export type ExtensionToWebview =
@@ -167,4 +185,5 @@ export type ExtensionToWebview =
   | { type: 'busy'; busy: boolean }
   | { type: 'editorContext'; label?: string }
   | { type: 'prefill'; text: string }
-  | { type: 'focusInput' };
+  | { type: 'focusInput' }
+  | { type: 'mentionResults'; requestId: number; items: MentionItem[] };

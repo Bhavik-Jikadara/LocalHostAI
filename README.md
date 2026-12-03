@@ -30,6 +30,21 @@ Open the **LocalHost AI** icon in the Activity Bar (or `Ctrl+Alt+L`) for a full 
 - **Edit and resend** any of your messages (✏ on hover) and **Export** a chat as Markdown.
 - **Stop**, **Regenerate**, `/` command menu (`/explain`, `/fix`, `/refactor`, `/docstring`, `/tests`, `/new`, `/commit`, `/prompt`, `/clear`), and saved chat **history** per workspace.
 - Reasoning from models like Qwen3 / DeepSeek-R1 (`<think>…</think>`) is folded into a collapsible "Thought process" section.
+- Type **`@`** to attach a file or a symbol (class, function, method …) by name.
+
+### `@codebase` search
+
+Add `@codebase` to a message (e.g. *"@codebase where are retries handled?"*) and the most relevant code from the whole workspace is added to the prompt. It needs a local embedding model:
+
+```bash
+ollama pull nomic-embed-text
+```
+
+The workspace is indexed the first time you use `@codebase` (or run **LocalHost AI: Index Codebase for @codebase**) and kept up to date as files change. The index lives in VS Code's workspace storage and never contains secret files, `node_modules`, build output, or binaries. Pick a model with `localhostAI.codebase.embeddingModel`, or leave it empty to use the best one installed.
+
+### Project rules (`AGENTS.md`)
+
+Put your team's conventions in `AGENTS.md` at the workspace root (or in `.localhostai/rules.md` / `.localhostai/rules/*.md`) and they are added to every chat, agent and edit request. **LocalHost AI: Create Project Rules (AGENTS.md)** creates one from a template. Rules are not read in Restricted Mode.
 
 ### Agent mode
 
@@ -40,6 +55,12 @@ Switch the panel to **Agent** and describe a task. The model works in steps usin
 | `list_files`, `read_file`, `search_text` | automatically | Explore the workspace (sensitive files such as `.env` and keys are blocked). |
 | `edit_file`, `write_file` | **after you approve** | Shows the change as a diff in the chat — **Apply**, **Reject**, or **Open Diff** in the editor. |
 | `run_command` | **after you approve** | Runs a command in your shell in the workspace root and returns the output (builds, tests, linters). |
+| `get_diagnostics`, `find_symbols` | automatically | Read errors and warnings from the Problems panel, and find classes and functions by name. |
+| `codebase_search` | automatically | Searches the `@codebase` index by meaning (only when an index exists). |
+| `rename_symbol` | **after you approve** | Renames a symbol across files with the language server. |
+| `delete_file` | **always asks** | Moves a file to the trash. |
+
+Every turn that changes files ends with **Changed N files · Undo**. Undo restores those files, and any changed by later turns, to how they were before the turn.
 
 The agent can only touch files inside the open workspace folder. It needs a model with tool calling (see [Which models work](#which-models-work)). If the selected model can't use tools, a notice above the input says so before you send, with a button to switch to the best installed tool-capable model or to Ask mode. Tool calls that local models write as text (`<tool_call>`, `<tools>`, or bare JSON) are recognized too.
 
@@ -165,6 +186,11 @@ LocalHost AI asks each server what every model can do: Ollama's `/api/show` capa
 | `localhostAI.agent.autoApproveCommands` | `false` | Agent mode: run commands without asking (not recommended). |
 | `localhostAI.agent.maxSteps` | `20` | Agent mode: maximum model/tool round trips per request. |
 | `localhostAI.agent.commandTimeoutMs` | `120000` | Agent mode: timeout per approved command. |
+| `localhostAI.projectRules.enabled` | `true` | Add `AGENTS.md` and `.localhostai/rules` to every request. |
+| `localhostAI.projectRules.maxChars` | `6000` | Most characters of project rules added to the prompt. |
+| `localhostAI.codebase.embeddingModel` | `""` | Embedding model for `@codebase` (empty = best installed). |
+| `localhostAI.codebase.maxFiles` | `3000` | Most files indexed per workspace folder. |
+| `localhostAI.codebase.topK` | `8` | Code chunks added per `@codebase` search. |
 
 ### Per-Model Overrides Example
 
@@ -187,6 +213,7 @@ LocalHost AI asks each server what every model can do: Ollama's `/api/show` capa
 - **Zero telemetry:** No analytics, no crash reporting, no usage tracking, and no third-party cloud API calls.
 - **Background context guardrails:** Automatic open-file context and custom-prompt placeholders skip `.env*`, `*.pem`, `*.key`, and `id_rsa` files. Files you explicitly attach with `#file` are sent as you asked.
 - **Secrets stay in the keychain:** The custom server API key can be stored with VS Code SecretStorage instead of `settings.json`.
+- **Codebase index stays local:** `@codebase` embeds your code with your own local server and stores the index in VS Code's workspace storage. **LocalHost AI: Clear Codebase Index** deletes it.
 - **Agent guardrails:** Agent tools are confined to the open workspace folder, never read `.env`/key files, and every edit and command waits for your approval unless you turn on auto-approve.
 - **Same hosts only:** Context-window detection calls the same configured Ollama / LM Studio hosts (`/api/show`, `/api/v0/models`). Commit messages read your diff through VS Code's built-in Git extension and send it only to your local model.
 
@@ -202,6 +229,7 @@ LocalHost AI asks each server what every model can do: Ollama's `/api/show` capa
 - **"does not support chat":** an embedding model was selected. Pick a chat model; embedding models are now hidden from the pickers.
 - **Answers ignore earlier context:** the model's loaded context window is smaller than the conversation. Start a new chat, or raise Ollama's context (`OLLAMA_CONTEXT_LENGTH`).
 - **Not enough memory:** the server could not load the model. Pick a smaller model or a lower quantization.
+- **`@codebase` says no embedding model:** run `ollama pull nomic-embed-text` (or load an embedding model in LM Studio), then **LocalHost AI: Index Codebase for @codebase**.
 - **Inspect logs:** Run **LocalHost AI: Show Output Log** to open the `LocalHost AI` output channel.
 
 ---

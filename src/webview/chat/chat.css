@@ -443,6 +443,36 @@ details.thinking summary { cursor: pointer; font-size: 12px; }
 .slash-desc { color: var(--vscode-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slash-item.selected .slash-desc { color: inherit; opacity: 0.8; }
 
+.mention-menu .slash-item { align-items: center; }
+.mention-menu .codicon { flex: none; opacity: 0.85; }
+.mention-menu .slash-name { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.approval-detail {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: var(--vscode-editor-font-family);
+  font-size: var(--vscode-editor-font-size);
+  background: var(--vscode-textCodeBlock-background);
+  border-radius: 4px;
+}
+
+.checkpoint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 4px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.92em;
+}
+.checkpoint .spacer { flex: 1; }
+.checkpoint.reverted { border-style: dashed; }
+
 [hidden] { display: none !important; }
 
 /* Model picker (v0.4) ------------------------------------------------------------------------ */
