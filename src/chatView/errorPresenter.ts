@@ -18,6 +18,8 @@ export interface ErrorContext {
   toolModels: readonly ModelSuggestion[];
   /** Other chat models to offer when the current one cannot chat or does not fit. */
   chatModels: readonly ModelSuggestion[];
+  /** Models that accept images, best first. */
+  visionModels?: readonly ModelSuggestion[];
 }
 
 const RETRY: UiErrorAction = { label: 'Retry', kind: 'retry' };
@@ -48,6 +50,22 @@ export function toolsUnsupportedError(ctx: ErrorContext, detail?: string): UiErr
         ? 'Switch to a model with tool support, or ask the same question in Ask mode.'
         : 'No tool-capable model is installed. Try `ollama pull qwen2.5-coder:7b` or `ollama pull qwen3:8b`, or use Ask mode.',
     actions: [...suggestions, { label: 'Use Ask mode', kind: 'askMode', primary: suggestions.length === 0 }, SELECT_MODEL],
+  };
+}
+
+/** The current model cannot see the attached images. */
+export function visionUnsupportedError(ctx: ErrorContext, detail?: string): UiError {
+  const name = ctx.modelLabel ?? 'This model';
+  const suggestions = switchActions(ctx.visionModels ?? []);
+  return {
+    code: 'VISION_UNSUPPORTED',
+    title: `${name} can't see images`,
+    detail: detail ?? `The message has images, but ${name} is a text-only model.`,
+    hint:
+      suggestions.length > 0
+        ? 'Switch to a vision model, or remove the images and send again.'
+        : 'No vision model is installed. Try `ollama pull gemma3:4b` or `ollama pull qwen2.5vl:7b`, or remove the images.',
+    actions: [...suggestions, SELECT_MODEL],
   };
 }
 
@@ -166,10 +184,22 @@ export function modelNoticeFor(
   mode: ChatMode,
   modelLabel: string | undefined,
   caps: UiModelCaps & { chat: boolean } | undefined,
-  ctx: Pick<ErrorContext, 'toolModels' | 'chatModels'>
+  ctx: Pick<ErrorContext, 'toolModels' | 'chatModels' | 'visionModels'>,
+  imageCount = 0
 ): ModelNotice | undefined {
   if (!modelLabel || !caps) {
     return undefined;
+  }
+  if (imageCount > 0 && caps.chat && !caps.vision) {
+    const best = ctx.visionModels?.[0];
+    return {
+      severity: 'warning',
+      text: `${modelLabel} can't see images. Switch to a vision model, or remove the image${imageCount === 1 ? '' : 's'}.`,
+      actions: [
+        ...(best ? [{ label: `Use ${best.label}`, kind: 'switchModelRetry' as const, modelKey: best.key, primary: true }] : []),
+        SELECT_MODEL,
+      ],
+    };
   }
   if (!caps.chat) {
     return {

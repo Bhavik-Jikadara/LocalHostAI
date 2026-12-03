@@ -71,12 +71,12 @@ export async function runGenerateCommitMessage(
 ): Promise<void> {
   const api = await getGitApi();
   if (!api) {
-    vscode.window.showWarningMessage('LocalHost AI: The built-in Git extension is not available.');
+    vscode.window.showWarningMessage(vscode.l10n.t('LocalHost AI: The built-in Git extension is not available.'));
     return;
   }
   const repo = await pickRepository(api, scmArg);
   if (!repo) {
-    vscode.window.showInformationMessage('LocalHost AI: No Git repository found.');
+    vscode.window.showInformationMessage(vscode.l10n.t('LocalHost AI: No Git repository found.'));
     return;
   }
 
@@ -104,12 +104,12 @@ export async function runGenerateCommitMessage(
 
     if (!result) {
       repo.inputBox.value = previous;
-      vscode.window.showInformationMessage('LocalHost AI: There are no changes to describe.');
+      vscode.window.showInformationMessage(vscode.l10n.t('LocalHost AI: There are no changes to describe.'));
       return;
     }
     repo.inputBox.value = result.message;
     if (!result.staged) {
-      vscode.window.setStatusBarMessage('LocalHost AI: Nothing staged — message describes all changes.', 5000);
+      vscode.window.setStatusBarMessage(vscode.l10n.t('LocalHost AI: Nothing staged — message describes all changes.'), 5000);
     }
   } catch (err) {
     repo.inputBox.value = previous;

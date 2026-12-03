@@ -6,14 +6,20 @@ Use local models from **Ollama**, **LM Studio**, or any **OpenAI-compatible** se
 
 ---
 
-## Demo
+## Get started
 
 1. Start Ollama or LM Studio on your machine.
-2. Open VS Code — LocalHost AI automatically detects running servers in the background and shows the active model in the status bar:
-   ```text
-   $(hubot) Ollama: qwen2.5-coder:7b
-   ```
-3. Chat in the VS Code Chat view with `@localhost`, or select code in any editor, right-click, and run a LocalHost AI action.
+2. Open VS Code. LocalHost AI finds running servers in the background and shows the active model in the status bar.
+3. Open the **LocalHost AI** view (`Ctrl+Alt+L`) and ask about your code, or switch to **Agent** and hand it a task.
+
+The **Get started with LocalHost AI** walkthrough (**Help → Welcome**, or **Welcome: Open Walkthrough…**) goes through servers, models, chat, the agent, autocomplete and project rules step by step.
+
+| | |
+| --- | --- |
+| **Chat** | Ask about the open file, `@`-mention files and symbols, search the workspace with `@codebase`, paste screenshots. |
+| **Agent** | Reads, edits (as reviewed diffs) and runs commands in a terminal, with Undo for every turn and MCP tools. |
+| **Autocomplete** | Fast inline completions from a small model, and optional next-edit predictions. |
+| **Your models everywhere** | Local models in VS Code's model picker, including Copilot Chat's agent mode. |
 
 ---
 
@@ -26,6 +32,9 @@ Open the **LocalHost AI** icon in the Activity Bar (or `Ctrl+Alt+L`) for a full 
 - **Ask mode** answers questions using the active editor (toggle the 👁 chip) and any files or selections you attach (📎, or **Add Selection to Chat** — `Ctrl+Alt+K`).
 - Streaming Markdown with syntax highlighting. Every code block has **Copy**, **Insert at Cursor**, **Apply** (replace the selection after a diff review), and **New File** buttons.
 - Searchable **model picker** grouped by server, showing what each model can do (🛠 tools, 👁 vision, 💡 thinking), its size, quantization, context window, and whether it is loaded in memory. Embedding models are hidden because they cannot chat.
+- **Pull, load and unload models** without a terminal: **Pull** in the model menu downloads any Ollama model with progress, and ▶ / ■ next to a model loads it into memory or frees it.
+- **Paste or drop images** into the chat box and ask about them with a vision model (`gemma3`, `qwen2.5vl`, `llava` …).
+- A **context meter** in the header shows how full the model's context window is.
 - Errors appear as cards with one-click fixes: **Use <model>** (switch and retry), **Use Ask mode**, **Retry**, **Check servers**, or the relevant setting.
 - **Edit and resend** any of your messages (✏ on hover) and **Export** a chat as Markdown.
 - **Stop**, **Regenerate**, `/` command menu (`/explain`, `/fix`, `/refactor`, `/docstring`, `/tests`, `/new`, `/commit`, `/prompt`, `/clear`), and saved chat **history** per workspace.
@@ -59,6 +68,22 @@ Switch the panel to **Agent** and describe a task. The model works in steps usin
 | `codebase_search` | automatically | Searches the `@codebase` index by meaning (only when an index exists). |
 | `rename_symbol` | **after you approve** | Renames a symbol across files with the language server. |
 | `delete_file` | **always asks** | Moves a file to the trash. |
+
+Approved commands run in a visible **LocalHost AI Agent** terminal (VS Code's shell integration), so you can watch them and answer prompts; the output and exit code go back to the model. Without shell integration, or with `localhostAI.agent.runInTerminal` off, they run in a hidden process.
+
+#### MCP tools
+
+Give the agent more tools with [Model Context Protocol](https://modelcontextprotocol.io) servers: databases, browsers, issue trackers, and more. Add them to your **user** settings:
+
+```jsonc
+"localhostAI.mcp.servers": {
+  "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] },
+  "issues": { "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer <token>" } },
+  "time": { "command": "uvx", "args": ["mcp-server-time"], "autoApprove": ["get_current_time"] }
+}
+```
+
+Local programs (stdio) and remote servers (streamable HTTP) are supported. Each call shows the tool and its arguments and waits for your approval, unless the tool is listed in `autoApprove`. **LocalHost AI: Show MCP Servers** shows each server's status and tools. Servers only run in trusted workspaces, and only from user settings, so a cloned repository can never start a program.
 
 Every turn that changes files ends with **Changed N files · Undo**. Undo restores those files, and any changed by later turns, to how they were before the turn.
 
@@ -97,11 +122,25 @@ Chat honours `#file` and `#selection` references and keeps conversation history 
 
 ### Your local models in VS Code's model picker
 
-On VS Code 1.104+, discovered models are also offered in VS Code's built-in Chat model picker (vendor **LocalHost AI**), so other chat features and extensions using `vscode.lm` can use them. Disable with `localhostAI.languageModelProvider.enabled`.
+On VS Code 1.104+, discovered models are also offered in VS Code's built-in Chat model picker (vendor **LocalHost AI**), so other chat features and extensions using `vscode.lm` can use them. Models with tool calling work in Copilot Chat's **agent mode**, and vision models accept images. Disable with `localhostAI.languageModelProvider.enabled`.
 
 ### Inline completions
 
 Opt-in fill-in-the-middle completions. Toggle them from the `$(sparkle) Inline` status bar item or **LocalHost AI: Toggle Inline Completions**.
+
+Completions use their own model, so a big chat model never slows typing: by default the best small installed model that supports fill-in-the-middle (for example `ollama pull qwen2.5-coder:1.5b`), or the one you choose with **LocalHost AI: Select Autocomplete Model**. They also see related code from recently used files of the same language (`localhostAI.inlineCompletions.crossFileContext`).
+
+### Next-edit suggestions
+
+Turn on `localhostAI.nextEdit.enabled` (or run **LocalHost AI: Toggle Next-Edit Suggestions**). After you pause editing, the model predicts your follow-up edit, such as the other uses of a variable you just renamed, and shows it on those lines. Press `Tab` to apply it or `Esc` to dismiss it. A fast, non-thinking coder model works best; pick one with `localhostAI.nextEdit.model`.
+
+### Usage statistics
+
+**LocalHost AI: Show Usage Statistics** shows requests, tokens, model time, and accepted completions and edits for the last 7, 30 or 90 days, per day and per model. The numbers are kept only in VS Code's storage on your computer and are never sent anywhere. Turn them off with `localhostAI.usageStats.enabled`.
+
+### Languages
+
+All commands, settings and notifications can be translated: the manifest strings are in `package.nls.json` and runtime messages in `l10n/bundle.l10n.json`. To add a language, copy them to `package.nls.<locale>.json` and `l10n/bundle.l10n.<locale>.json` and translate the values. Contributions are welcome.
 
 ### Custom prompts
 
@@ -179,6 +218,11 @@ LocalHost AI asks each server what every model can do: Ollama's `/api/show` capa
 | `localhostAI.inlineCompletions.enabled` | `false` | Opt-in Fill-In-The-Middle inline completions. |
 | `localhostAI.inlineCompletions.debounceMs` | `400` | Debounce delay before requesting inline completions. |
 | `localhostAI.inlineCompletions.maxTokens` | `128` | Max tokens for each inline completion. |
+| `localhostAI.inlineCompletions.model` | `""` | Model for inline completions (empty = best installed FIM model). |
+| `localhostAI.inlineCompletions.crossFileContext` | `true` | Add related code from recently used files to inline completions. |
+| `localhostAI.nextEdit.enabled` | `false` | Predict and suggest your next edit after a pause. |
+| `localhostAI.nextEdit.model` | `""` | Model for next-edit suggestions (empty = the chat model). |
+| `localhostAI.nextEdit.debounceMs` | `800` | Pause before asking for a next-edit suggestion. |
 | `localhostAI.previewEdits` | `true` | Show a diff and ask before applying generated edits. |
 | `localhostAI.customPrompts` | `[]` | Reusable prompt templates (see above). |
 | `localhostAI.languageModelProvider.enabled` | `true` | Offer local models in VS Code's Chat model picker (VS Code 1.104+). |
@@ -186,6 +230,10 @@ LocalHost AI asks each server what every model can do: Ollama's `/api/show` capa
 | `localhostAI.agent.autoApproveCommands` | `false` | Agent mode: run commands without asking (not recommended). |
 | `localhostAI.agent.maxSteps` | `20` | Agent mode: maximum model/tool round trips per request. |
 | `localhostAI.agent.commandTimeoutMs` | `120000` | Agent mode: timeout per approved command. |
+| `localhostAI.agent.runInTerminal` | `true` | Agent mode: run commands in a visible terminal. |
+| `localhostAI.mcp.enabled` | `true` | Offer tools from MCP servers in Agent mode. |
+| `localhostAI.mcp.servers` | `{}` | MCP servers by name (`command`/`args`/`env` or `url`/`headers`, plus `autoApprove`, `disabled`). |
+| `localhostAI.usageStats.enabled` | `true` | Keep local usage statistics (never sent anywhere). |
 | `localhostAI.projectRules.enabled` | `true` | Add `AGENTS.md` and `.localhostai/rules` to every request. |
 | `localhostAI.projectRules.maxChars` | `6000` | Most characters of project rules added to the prompt. |
 | `localhostAI.codebase.embeddingModel` | `""` | Embedding model for `@codebase` (empty = best installed). |
@@ -215,6 +263,9 @@ LocalHost AI asks each server what every model can do: Ollama's `/api/show` capa
 - **Secrets stay in the keychain:** The custom server API key can be stored with VS Code SecretStorage instead of `settings.json`.
 - **Codebase index stays local:** `@codebase` embeds your code with your own local server and stores the index in VS Code's workspace storage. **LocalHost AI: Clear Codebase Index** deletes it.
 - **Agent guardrails:** Agent tools are confined to the open workspace folder, never read `.env`/key files, and every edit and command waits for your approval unless you turn on auto-approve.
+- **Usage statistics stay local:** the usage panel reads counters kept in VS Code's storage on this computer. There is no telemetry.
+- **MCP servers are yours:** they are configured only in user settings, run only in trusted workspaces, and every tool call asks first unless you auto-approve it. Remote MCP servers receive whatever arguments the agent sends them.
+- **Images stay in memory:** pasted images are sent only to your local model and are not saved with chat history.
 - **Same hosts only:** Context-window detection calls the same configured Ollama / LM Studio hosts (`/api/show`, `/api/v0/models`). Commit messages read your diff through VS Code's built-in Git extension and send it only to your local model.
 
 ---

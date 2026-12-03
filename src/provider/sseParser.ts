@@ -72,6 +72,23 @@ export function extractStreamError(payload: unknown): string | undefined {
 }
 
 /** Raised when the server sends an error event in the middle of a stream. */
+/** Reads OpenAI-style `usage` from a response or stream chunk; undefined when absent. */
+export function extractUsage(payload: unknown): { promptTokens: number; completionTokens: number } | undefined {
+  if (!payload || typeof payload !== 'object') {
+    return undefined;
+  }
+  const usage = (payload as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } }).usage;
+  if (!usage || typeof usage !== 'object') {
+    return undefined;
+  }
+  const prompt = typeof usage.prompt_tokens === 'number' ? usage.prompt_tokens : undefined;
+  const completion = typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0;
+  if (prompt === undefined || !Number.isFinite(prompt) || prompt < 0) {
+    return undefined;
+  }
+  return { promptTokens: prompt, completionTokens: Math.max(0, completion) };
+}
+
 export class StreamErrorEvent extends Error {
   constructor(public readonly detail: string) {
     super(detail);

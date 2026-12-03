@@ -7,7 +7,7 @@ import type { ServerDiscoveryService } from '../services/serverDiscovery';
 
 type PickerItem =
   | (vscode.QuickPickItem & { kindType: 'model'; model: DiscoveredModel })
-  | (vscode.QuickPickItem & { kindType: 'action'; action: 'refresh' | 'settings' | 'check' });
+  | (vscode.QuickPickItem & { kindType: 'action'; action: 'refresh' | 'settings' | 'check' | 'pull' | 'load' | 'unload' });
 
 /**
  * Displays a unified QuickPick merging models across Ollama, LM Studio, and any custom endpoint.
@@ -21,7 +21,7 @@ export async function showModelPicker(
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: 'LocalHost AI: Scanning local LLM servers...',
+        title: vscode.l10n.t('LocalHost AI: Scanning local LLM servers...'),
         cancellable: false,
       },
       async () => {
@@ -35,8 +35,8 @@ export async function showModelPicker(
   const items = buildPickerItems(statuses, modelInfo, active?.providerId, active?.modelId);
 
   const picked = await vscode.window.showQuickPick(items, {
-    title: 'LocalHost AI: Select Local Model',
-    placeHolder: 'Pick a local model from Ollama, LM Studio, or Custom server',
+    title: vscode.l10n.t('LocalHost AI: Select Local Model'),
+    placeHolder: vscode.l10n.t('Pick a local model from Ollama, LM Studio, or Custom server'),
     matchOnDescription: true,
     matchOnDetail: true,
   });
@@ -48,7 +48,7 @@ export async function showModelPicker(
   if (picked.kindType === 'model') {
     await registry.setActiveModel(picked.model);
     vscode.window.setStatusBarMessage(
-      `LocalHost AI: Using ${picked.model.providerLabel} — ${picked.model.id}`,
+      vscode.l10n.t('LocalHost AI: Using {0} — {1}', picked.model.providerLabel, picked.model.id),
       3000
     );
     return;
@@ -59,7 +59,7 @@ export async function showModelPicker(
       await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: 'LocalHost AI: Refreshing models...',
+          title: vscode.l10n.t('LocalHost AI: Refreshing models...'),
           cancellable: false,
         },
         () => discovery.refreshServers()
@@ -68,6 +68,15 @@ export async function showModelPicker(
       break;
     case 'check':
       await vscode.commands.executeCommand('localhostAI.checkServers');
+      break;
+    case 'pull':
+      await vscode.commands.executeCommand('localhostAI.pullModel');
+      break;
+    case 'load':
+      await vscode.commands.executeCommand('localhostAI.loadModel');
+      break;
+    case 'unload':
+      await vscode.commands.executeCommand('localhostAI.unloadModel');
       break;
     case 'settings':
       await vscode.commands.executeCommand('workbench.action.openSettings', 'localhostAI');
@@ -139,6 +148,34 @@ function buildPickerItems(
     });
   }
 
+  const ollamaOnline = statuses.some((s) => s.endpoint.id === 'ollama' && s.state === 'online');
+  if (ollamaOnline) {
+    items.push({
+      kindType: 'action',
+      action: 'pull',
+      label: '$(cloud-download) Pull a model…',
+      description: 'Download a model with Ollama',
+    });
+  }
+  const anyLoaded = statuses.some((s) =>
+    s.models.some((m) => s.endpoint.id === 'ollama' && modelInfo.getCapabilities(m.providerId, m.id).loaded)
+  );
+  if (totalModels > 0) {
+    items.push({
+      kindType: 'action',
+      action: 'load',
+      label: '$(play) Load a model into memory…',
+      description: 'So its first answer starts quickly',
+    });
+  }
+  if (anyLoaded) {
+    items.push({
+      kindType: 'action',
+      action: 'unload',
+      label: '$(debug-stop) Unload a model…',
+      description: 'Free the memory a loaded Ollama model uses',
+    });
+  }
   items.push(
     {
       kindType: 'action',

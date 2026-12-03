@@ -54,7 +54,7 @@ export async function resolveActiveModel(
   if (!model || !endpoint) {
     if (options.interactive) {
       const choice = await vscode.window.showWarningMessage(
-        'No local LLM is active. Start Ollama or LM Studio and select a model.',
+        vscode.l10n.t('No local LLM is active. Start Ollama or LM Studio and select a model.'),
         'Select Model',
         'Check Servers'
       );

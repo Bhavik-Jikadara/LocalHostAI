@@ -151,3 +151,50 @@ export function parseToolArguments(raw: string): Record<string, unknown> {
   }
   return parsed as Record<string, unknown>;
 }
+
+/**
+ * Streams reply text while holding back anything that may be a tool call written as text
+ * (`<tool_call>`, a ```json block, a reply that is bare JSON), so callers never show raw
+ * tool-call markup. After the stream, `finish()` returns the rest of the cleaned final text.
+ */
+export class TextToolCallGuard {
+  private received = '';
+  private emitted = '';
+  private held = false;
+
+  /** Feeds a streamed token; returns the text that is safe to show now. */
+  public push(token: string): string {
+    this.received += token;
+    if (this.held) {
+      return '';
+    }
+    if (/<(tool_call|tools|function_call|tool)>|```(json)?\s*[{[]/.test(this.received) || /^\s*[{[]/.test(this.received)) {
+      this.held = true;
+      return '';
+    }
+    // Keep back a possible start of markup at the very end ("<tool", "```").
+    let safe = this.received.length;
+    const tail = this.received.slice(-16);
+    const cut = Math.max(tail.lastIndexOf('<'), tail.lastIndexOf('`'));
+    if (cut >= 0) {
+      safe = this.received.length - tail.length + cut;
+    }
+    if (safe <= this.emitted.length) {
+      return '';
+    }
+    const out = this.received.slice(this.emitted.length, safe);
+    this.emitted += out;
+    return out;
+  }
+
+  /** Given the final text (tool calls removed), returns what has not been shown yet. */
+  public finish(finalText: string): string {
+    // Text with tool calls removed is trimmed, so allow for leading whitespace already shown.
+    for (const shown of [this.emitted, this.emitted.trimStart()]) {
+      if (finalText.startsWith(shown)) {
+        return finalText.slice(shown.length);
+      }
+    }
+    return '';
+  }
+}

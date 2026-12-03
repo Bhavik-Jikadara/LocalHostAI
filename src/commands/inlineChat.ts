@@ -22,7 +22,7 @@ let lastInstruction = '';
 export async function runInlineChat(services: ExtensionServices): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (!editor) {
-    vscode.window.showInformationMessage('Open a file in the editor first.');
+    vscode.window.showInformationMessage(vscode.l10n.t('Open a file in the editor first.'));
     return;
   }
   const document = editor.document;
@@ -94,7 +94,7 @@ export async function runInlineChat(services: ExtensionServices): Promise<void> 
     }
 
     const next = await vscode.window.showInformationMessage(
-      'LocalHost AI: Change discarded.',
+      vscode.l10n.t('LocalHost AI: Change discarded.'),
       'Refine Instruction'
     );
     instruction = next ? await askInstruction(hasSelection, instruction) : undefined;

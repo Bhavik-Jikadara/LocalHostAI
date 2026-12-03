@@ -18,9 +18,18 @@ import { findCustomPrompt, renderCustomPrompt } from '../commands/customPrompts'
 import { extractCodebaseQuery } from '../codebase/chunker';
 import { rankMentionPaths } from '../codebase/mentions';
 import { CodebaseIndexManager } from '../codebase/codebaseIndex';
-import { getSettings } from '../config/settings';
+import { McpManager } from '../mcp/mcpManager';
+import { getSettings, resolveModelParameters } from '../config/settings';
 import { collectEditorContext, isSensitiveFileName } from '../context/contextBuilder';
-import { assemblePromptMessages, trimTextToTokens, type ContextSnippet } from '../context/tokenBudget';
+import {
+  contextMeter,
+  imageMimeForPath,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES_PER_MESSAGE,
+  toImageDataUrl,
+  validateImageDataUrl,
+} from '../context/media';
+import { assemblePromptMessages, estimateTokens, trimTextToTokens, type ContextSnippet } from '../context/tokenBudget';
 import { applyEditWithPreview, openProposedFileDiff, type FileDiffHandle } from '../edits/editPreview';
 import { LocalHostAiError } from '../provider/errors';
 import { OpenAiCompatibleClient } from '../provider/openAiCompatibleClient';
@@ -35,6 +44,7 @@ import {
   notAChatModelError,
   presentError,
   toolsUnsupportedError,
+  visionUnsupportedError,
   type ErrorContext,
 } from './errorPresenter';
 import {
@@ -78,6 +88,8 @@ const KNOWN_COMMANDS = new Set(PANEL_SLASH_COMMANDS.map((c) => c.name));
 interface Attachment {
   chip: ContextChip;
   snippet: () => Promise<ContextSnippet | undefined>;
+  /** For image chips: the full image as a data URL. */
+  image?: string;
 }
 
 interface PendingApproval {
@@ -94,6 +106,7 @@ export class ChatEngine implements vscode.Disposable {
   public readonly store: ConversationStore;
   public readonly checkpoints: CheckpointStore;
   public readonly codebase: CodebaseIndexManager;
+  public readonly mcp: McpManager;
   private readonly sessions = new Set<ChatSession>();
   private readonly disposables: vscode.Disposable[] = [];
   private lastEditor: vscode.TextEditor | undefined = vscode.window.activeTextEditor;
@@ -103,6 +116,7 @@ export class ChatEngine implements vscode.Disposable {
     this.store = new ConversationStore(services.context.workspaceState);
     this.checkpoints = new CheckpointStore(services.context.storageUri, services.logger);
     this.codebase = new CodebaseIndexManager(services);
+    this.mcp = new McpManager(services.logger, String(services.context.extension?.packageJSON?.version ?? '0.0.0'));
     this.disposables.push(
       vscode.window.onDidChangeActiveTextEditor((editor) => {
         if (editor && isChatTarget(editor)) {
@@ -197,6 +211,7 @@ export class ChatEngine implements vscode.Disposable {
     this.disposables.forEach((d) => d.dispose());
     this.store.dispose();
     this.codebase.dispose();
+    this.mcp.dispose();
   }
 
   private broadcastState(): void {
@@ -284,7 +299,7 @@ export class ChatSession implements vscode.Disposable {
   public attachSelection(): void {
     const editor = this.engine.targetEditor();
     if (!editor) {
-      void vscode.window.showInformationMessage('Open a file in the editor first.');
+      void vscode.window.showInformationMessage(vscode.l10n.t('Open a file in the editor first.'));
       return;
     }
     const doc = editor.document;
@@ -373,6 +388,9 @@ export class ChatSession implements vscode.Disposable {
       case 'attachSelection':
         this.attachSelection();
         return;
+      case 'attachImage':
+        this.attachImage(msg.dataUrl, msg.name, msg.thumb);
+        return;
       case 'removeChip':
         this.attachments = this.attachments.filter((a) => a.chip.id !== msg.id);
         this.postState();
@@ -393,6 +411,13 @@ export class ChatSession implements vscode.Disposable {
       case 'retry':
         await this.retry();
         return;
+      case 'modelAction': {
+        const command = { pull: 'localhostAI.pullModel', load: 'localhostAI.loadModel', unload: 'localhostAI.unloadModel' }[msg.action];
+        if (command) {
+          void vscode.commands.executeCommand(command, msg.key);
+        }
+        return;
+      }
       case 'refreshModels':
         await this.engine.services.discovery.refreshServers();
         return;
@@ -435,6 +460,7 @@ export class ChatSession implements vscode.Disposable {
           ? 'online'
           : 'offline';
     const activeCaps = active ? modelInfo.getCapabilities(active.providerId, active.modelId) : undefined;
+    const imageCount = this.attachments.filter((a) => a.image).length;
     return {
       conversationId: this.conversation.id,
       title: this.conversation.title,
@@ -465,8 +491,38 @@ export class ChatSession implements vscode.Disposable {
       servers,
       hiddenModelCount: modelInfo.hiddenEmbeddingCount(),
       modelNotice:
-        active && activeCaps ? modelNoticeFor(mode, active.modelId, activeCaps, this.errorContext(mode)) : undefined,
+        active && activeCaps
+          ? modelNoticeFor(mode, active.modelId, activeCaps, this.errorContext(mode), imageCount)
+          : undefined,
+      contextMeter: this.contextMeter(),
     };
+  }
+
+  /** How full the active model's context window is for the next request (header meter). */
+  private contextMeter(): ViewState['contextMeter'] {
+    const { registry, modelInfo } = this.engine.services;
+    const active = registry.getActiveModel();
+    if (!active) {
+      return undefined;
+    }
+    const settings = getSettings();
+    const params = resolveModelParameters(
+      active.providerId,
+      active.modelId,
+      settings,
+      modelInfo.getDetectedContextLength(active.providerId, active.modelId)
+    );
+    return contextMeter(
+      this.conversation.messages.map((m) => ({
+        role: m.role,
+        text: m.role === 'user' ? (m.llm[0]?.content ?? partsText(m.parts)) : partsText(m.parts),
+        imageCount: m.llm[0]?.images?.length,
+        pending: m.pending,
+        usage: m.usage,
+      })),
+      estimateTokens(params.systemPrompt),
+      params.contextLength
+    );
   }
 
   /** Model suggestions used by error cards and notices. */
@@ -482,11 +538,16 @@ export class ChatSession implements vscode.Disposable {
       .chatModels()
       .filter((m) => `${m.providerId}:${m.id}` !== activeKey)
       .sort((a, b) => Number(Boolean(b.caps.loaded)) - Number(Boolean(a.caps.loaded)));
+    // In Agent mode, prefer vision models that can also use tools.
+    const vision = chat
+      .filter((m) => m.caps.vision)
+      .sort((a, b) => (mode === 'agent' ? Number(b.caps.tools === 'native') - Number(a.caps.tools === 'native') : 0));
     return {
       mode,
       modelLabel: active?.modelId,
       toolModels: modelInfo.toolModelSuggestions(activeKey).map(toSuggestion),
       chatModels: chat.map(toSuggestion),
+      visionModels: vision.map(toSuggestion),
     };
   }
 
@@ -554,13 +615,14 @@ export class ChatSession implements vscode.Disposable {
     const resolved = await resolveActiveModel(this.engine.services, { interactive: false });
     const mode = this.engine.getMode();
     const chips = this.attachments.map((a) => a.chip);
+    const images = this.attachments.flatMap((a) => (a.image ? [a.image] : []));
     const userMessage: StoredMessage = {
       id: newId('m'),
       role: 'user',
       parts: [{ kind: 'text', text }],
       chips: chips.length > 0 ? chips : undefined,
       mode,
-      llm: [{ role: 'user', content: promptText }],
+      llm: [{ role: 'user', content: promptText, images: images.length > 0 ? images : undefined }],
     };
     const assistant: StoredMessage = {
       id: newId('m'),
@@ -591,9 +653,11 @@ export class ChatSession implements vscode.Disposable {
     const caps = this.engine.services.modelInfo.getCapabilities(resolved.model.providerId, resolved.model.modelId);
     const preflight = !caps.chat
       ? notAChatModelError(this.errorContext(mode))
-      : mode === 'agent' && command !== 'commit' && caps.tools === 'none'
-        ? toolsUnsupportedError(this.errorContext(mode))
-        : undefined;
+      : images.length > 0 && !caps.vision
+        ? visionUnsupportedError(this.errorContext(mode))
+        : mode === 'agent' && command !== 'commit' && caps.tools === 'none'
+          ? toolsUnsupportedError(this.errorContext(mode))
+          : undefined;
     if (preflight) {
       assistant.pending = false;
       assistant.error = preflight;
@@ -661,6 +725,10 @@ export class ChatSession implements vscode.Disposable {
       contextLength: resolved.params.contextLength,
       maxResponseTokens: resolved.params.maxResponseTokens,
     });
+    const images = user.llm[0].images;
+    if (images && messages.length > 0 && messages[messages.length - 1].role === 'user') {
+      messages[messages.length - 1] = { ...messages[messages.length - 1], images };
+    }
 
     const client = new OpenAiCompatibleClient(resolved.endpoint, this.engine.services.logger);
     const result = await client.streamChat(
@@ -675,6 +743,7 @@ export class ChatSession implements vscode.Disposable {
       { onToken: (token) => this.streamText(assistant, token) }
     );
     assistant.llm = [{ role: 'assistant', content: result.content }];
+    assistant.usage = result.usage;
     if (result.truncated) {
       this.streamText(assistant, TRUNCATION_NOTE);
     }
@@ -739,7 +808,7 @@ export class ChatSession implements vscode.Disposable {
           Math.floor(budget * 0.35)
         ) + '\n\n### Request\n'
       : '';
-    const userTurn: ChatMessage = { role: 'user', content: contextBlock + user.llm[0].content };
+    const userTurn: ChatMessage = { role: 'user', content: contextBlock + user.llm[0].content, images: user.llm[0].images };
 
     const history = this.replayHistory(user);
     const base: ChatMessage[] = [{ role: 'system', content: system }, ...history, userTurn];
@@ -747,9 +816,11 @@ export class ChatSession implements vscode.Disposable {
     const turn: ChatMessage[] = [];
     const client = new OpenAiCompatibleClient(resolved.endpoint, this.engine.services.logger);
 
-    const agentTools = (await this.engine.codebase.get(folder).isAvailable())
-      ? [...AGENT_TOOLS, CODEBASE_SEARCH_TOOL]
-      : AGENT_TOOLS;
+    const agentTools = [
+      ...AGENT_TOOLS,
+      ...((await this.engine.codebase.get(folder).isAvailable()) ? [CODEBASE_SEARCH_TOOL] : []),
+      ...(await this.engine.mcp.agentTools()),
+    ];
     let finished = false;
     for (let step = 0; step < settings.maxSteps; step++) {
       const messages = fitAgentMessages([...base, ...turn], currentUserIndex, budget);
@@ -787,6 +858,7 @@ export class ChatSession implements vscode.Disposable {
         this.post({ type: 'message', message: toUiMessage(assistant) });
       }
 
+      assistant.usage = result.usage ?? assistant.usage;
       turn.push({
         role: 'assistant',
         content: result.content,
@@ -807,7 +879,7 @@ export class ChatSession implements vscode.Disposable {
         const tool: UiToolCall = {
           id: newId('t'),
           name: call.function.name,
-          title: describeToolCall(call.function.name, call.function.arguments),
+          title: this.engine.mcp.describe(call.function.name) ?? describeToolCall(call.function.name, call.function.arguments),
           status: 'running',
         };
         const part: UiPart = { kind: 'tool', tool };
@@ -821,6 +893,12 @@ export class ChatSession implements vscode.Disposable {
           approve: (request) => this.requestApproval(assistant, tool, request),
           beforeChange: (uri) => recorder.capture(uri),
           searchCodebase: (query, s) => this.engine.searchCodebase(folder, query, s),
+          callExternalTool: (name, rawArgs) =>
+            this.engine.mcp.call(name, rawArgs, {
+              signal,
+              approve: (request) => this.requestApproval(assistant, tool, request),
+              timeoutMs: settings.commandTimeoutMs,
+            }),
         });
 
         tool.status = outcome.isError
@@ -889,6 +967,7 @@ export class ChatSession implements vscode.Disposable {
       return;
     }
     const text = messages[lastUser].parts.map((p) => (p.kind === 'text' ? p.text : '')).join('');
+    this.restoreImageAttachments(messages[lastUser]);
     messages.splice(lastUser);
     this.postState();
     await this.send(text);
@@ -965,6 +1044,7 @@ export class ChatSession implements vscode.Disposable {
       return;
     }
     const text = partsText(this.conversation.messages[index].parts);
+    this.restoreImageAttachments(this.conversation.messages[index]);
     this.conversation.messages.splice(index);
     void this.engine.store.save(this.conversation);
     this.postState();
@@ -985,7 +1065,7 @@ export class ChatSession implements vscode.Disposable {
     const later = ids.length > 1 ? ` and ${ids.length - 1} later agent turn(s)` : '';
     const list = files.slice(0, 12).join('\n') + (files.length > 12 ? `\n… and ${files.length - 12} more` : '');
     const choice = await vscode.window.showWarningMessage(
-      `Undo the changes from this agent turn${later}?`,
+      vscode.l10n.t('Undo the changes from this agent turn{0}?', later),
       { modal: true, detail: `These files go back to how they were before:\n${list}` },
       'Undo Changes'
     );
@@ -1004,15 +1084,15 @@ export class ChatSession implements vscode.Disposable {
     await this.engine.store.save(this.conversation);
     this.postState();
     if (failed.length > 0) {
-      void vscode.window.showWarningMessage(`LocalHost AI could not restore: ${failed.join(', ')}. See the log for details.`);
+      void vscode.window.showWarningMessage(vscode.l10n.t('LocalHost AI could not restore: {0}. See the log for details.', failed.join(', ')));
     } else {
-      vscode.window.setStatusBarMessage(`LocalHost AI: restored ${files.length} file(s)`, 4000);
+      vscode.window.setStatusBarMessage(vscode.l10n.t('LocalHost AI: restored {0} file(s)', files.length), 4000);
     }
   }
 
   private async exportChat(): Promise<void> {
     if (this.conversation.messages.length === 0) {
-      void vscode.window.showInformationMessage('This chat is empty.');
+      void vscode.window.showInformationMessage(vscode.l10n.t('This chat is empty.'));
       return;
     }
     const doc = await vscode.workspace.openTextDocument({
@@ -1165,7 +1245,11 @@ export class ChatSession implements vscode.Disposable {
         break;
       }
       if (message.role === 'user') {
-        history.push({ role: 'user', content: message.llm[0]?.content ?? partsText(message.parts) });
+        history.push({
+          role: 'user',
+          content: message.llm[0]?.content ?? partsText(message.parts),
+          images: message.llm[0]?.images,
+        });
       } else {
         const text = stripThinking(partsText(message.parts)).trim();
         if (text) {
@@ -1211,8 +1295,8 @@ export class ChatSession implements vscode.Disposable {
       })
       .sort((a, b) => a.description.localeCompare(b.description));
     const picked = await vscode.window.showQuickPick(items, {
-      title: 'LocalHost AI: Attach files to chat',
-      placeHolder: 'Search workspace files',
+      title: vscode.l10n.t('LocalHost AI: Attach files to chat'),
+      placeHolder: vscode.l10n.t('Search workspace files'),
       matchOnDescription: true,
       canPickMany: true,
     });
@@ -1223,6 +1307,11 @@ export class ChatSession implements vscode.Disposable {
 
   private attachFile(uri: vscode.Uri): void {
     const rel = vscode.workspace.asRelativePath(uri, false);
+    const mime = imageMimeForPath(uri.path);
+    if (mime) {
+      void this.attachImageFile(uri, rel, mime);
+      return;
+    }
     if (this.attachments.some((a) => a.chip.kind === 'file' && a.chip.detail === rel)) {
       return;
     }
@@ -1241,6 +1330,67 @@ export class ChatSession implements vscode.Disposable {
         }
       },
     });
+  }
+
+  private async attachImageFile(uri: vscode.Uri, rel: string, mime: string): Promise<void> {
+    try {
+      const stat = await vscode.workspace.fs.stat(uri);
+      if (stat.size > MAX_IMAGE_BYTES) {
+        void vscode.window.showWarningMessage(
+          vscode.l10n.t('LocalHost AI: {0} is larger than {1} MB, so it was not attached.', rel, MAX_IMAGE_BYTES / 1048576)
+        );
+        return;
+      }
+      const data = await vscode.workspace.fs.readFile(uri);
+      this.attachImage(toImageDataUrl(mime, data), rel.split('/').pop() ?? rel);
+    } catch (err) {
+      this.engine.services.logger.warn(`Could not attach image ${rel}: ${String(err)}`);
+    }
+  }
+
+  /** Attaches a pasted, dropped or picked image for vision models. */
+  private attachImage(dataUrl: string, name: string, thumb?: string): void {
+    const checked = validateImageDataUrl(dataUrl);
+    if ('error' in checked) {
+      void vscode.window.showWarningMessage(vscode.l10n.t('LocalHost AI: {0}', checked.error));
+      return;
+    }
+    if (this.attachments.filter((a) => a.image).length >= MAX_IMAGES_PER_MESSAGE) {
+      void vscode.window.showWarningMessage(vscode.l10n.t('LocalHost AI: at most {0} images per message.', MAX_IMAGES_PER_MESSAGE));
+      return;
+    }
+    // Only keep small previews (they are saved with the conversation); the webview makes them.
+    const preview = thumb && thumb.length <= 24000 && 'mime' in validateImageDataUrl(thumb) ? thumb : undefined;
+    this.addAttachment({
+      chip: {
+        id: newId('chip'),
+        kind: 'image',
+        label: name.slice(0, 60) || 'image',
+        detail: `${checked.mime}, ${Math.max(1, Math.round(checked.bytes / 1024))} KB`,
+        thumb: preview,
+      },
+      snippet: async () => undefined,
+      image: dataUrl,
+    });
+  }
+
+  /** Puts a message's images back in the composer (retry, edit, failed preflight). */
+  private restoreImageAttachments(message: StoredMessage): void {
+    const images = message.llm[0]?.images ?? [];
+    const chips = (message.chips ?? []).filter((c) => c.kind === 'image');
+    if (images.length === 0) {
+      return;
+    }
+    const kept = this.attachments.filter((a) => !a.image);
+    this.attachments = [
+      ...kept,
+      ...images.map((image, i) => ({
+        chip: chips[i] ? { ...chips[i], id: newId('chip') } : { id: newId('chip'), kind: 'image' as const, label: 'image' },
+        snippet: async () => undefined,
+        image,
+      })),
+    ];
+    this.postState();
   }
 
   private fileCache: { at: number; uris: vscode.Uri[] } | undefined;
@@ -1353,7 +1503,7 @@ export class ChatSession implements vscode.Disposable {
   private async runCodeAction(action: CodeActionType, code: string, language?: string): Promise<void> {
     if (action === 'copy') {
       await vscode.env.clipboard.writeText(code);
-      vscode.window.setStatusBarMessage('LocalHost AI: Copied code to clipboard', 2000);
+      vscode.window.setStatusBarMessage(vscode.l10n.t('LocalHost AI: Copied code to clipboard'), 2000);
       return;
     }
     if (action === 'newFile') {
@@ -1364,7 +1514,7 @@ export class ChatSession implements vscode.Disposable {
 
     const editor = this.engine.targetEditor();
     if (!editor) {
-      void vscode.window.showInformationMessage('Open a file in the editor first.');
+      void vscode.window.showInformationMessage(vscode.l10n.t('Open a file in the editor first.'));
       return;
     }
     if (action === 'insert') {
@@ -1407,7 +1557,7 @@ export class ChatSession implements vscode.Disposable {
 
   private setBusy(busy: boolean): void {
     this.busy = busy;
-    this.post({ type: 'busy', busy });
+    this.post({ type: 'busy', busy, contextMeter: this.contextMeter() });
   }
 }
 

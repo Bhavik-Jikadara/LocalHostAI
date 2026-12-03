@@ -4,9 +4,13 @@ import { registerChatActionCommand } from './chat/pendingActions';
 import { ChatEngine } from './chatView/chatEngine';
 import { ChatViewManager } from './chatView/chatViews';
 import { runInlineChat } from './commands/inlineChat';
+import { registerModelCommands } from './commands/manageModels';
 import { registerAllCommands } from './commands/registerCommands';
 import { LocalHostInlineCompletionProvider } from './completions/inlineCompletionProvider';
+import { getSettings } from './config/settings';
 import { registerEditPreview } from './edits/editPreview';
+import { NextEditController } from './edits/nextEditController';
+import { disposeAgentTerminal } from './agent/terminalRunner';
 import { LocalHostCodeActionProvider } from './providers/codeActionProvider';
 import { LocalLanguageModelProvider } from './providers/languageModelProvider';
 import { ApiKeyStore } from './services/apiKeyStore';
@@ -16,6 +20,7 @@ import { ModelRegistry } from './services/modelRegistry';
 import { ServerDiscoveryService } from './services/serverDiscovery';
 import { InlineCompletionStatus } from './ui/inlineStatus';
 import { StatusBarController } from './ui/statusBar';
+import { UsageService } from './usage/usageService';
 import { ChannelLogger } from './utils/logger';
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -23,13 +28,16 @@ export function activate(context: vscode.ExtensionContext): void {
   const logger = new ChannelLogger(outputChannel);
   logger.info('Activating LocalHost AI...');
 
+  // Local usage statistics first, so every request is counted.
+  context.subscriptions.push(new UsageService(context.globalState));
+
   const apiKeys = new ApiKeyStore(context.secrets, logger);
   const discovery = new ServerDiscoveryService(logger);
   const registry = new ModelRegistry(context, discovery);
   const modelInfo = new ModelInfoService(discovery, registry, logger);
   const statusBar = new StatusBarController(discovery, registry);
-  const inlineStatus = new InlineCompletionStatus();
-  const inlineProvider = new LocalHostInlineCompletionProvider(registry, logger);
+  const inlineProvider = new LocalHostInlineCompletionProvider(registry, modelInfo, logger);
+  const inlineStatus = new InlineCompletionStatus(inlineProvider);
 
   const services: ExtensionServices = { context, discovery, registry, modelInfo, apiKeys, logger };
 
@@ -43,6 +51,7 @@ export function activate(context: vscode.ExtensionContext): void {
     inlineStatus,
     inlineProvider,
     ...registerAllCommands(services),
+    ...registerModelCommands(services),
     ...registerEditPreview(),
     registerChatActionCommand(),
     vscode.languages.registerInlineCompletionItemProvider(
@@ -56,6 +65,8 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     LocalLanguageModelProvider.register(services)
   );
+
+  context.subscriptions.push(new NextEditController(services), new vscode.Disposable(disposeAgentTerminal));
 
   // Chat panel (sidebar + editor tabs) and inline chat.
   const chatEngine = new ChatEngine(services);
@@ -73,12 +84,13 @@ export function activate(context: vscode.ExtensionContext): void {
       (await chatViews.showSidebar()).attachSelection()
     ),
     vscode.commands.registerCommand('localhostAI.inlineChat', () => runInlineChat(services)),
+    vscode.commands.registerCommand('localhostAI.selectCompletionModel', () => selectCompletionModel(services, inlineProvider)),
     vscode.commands.registerCommand('localhostAI.indexCodebase', () => indexCodebase(chatEngine, logger)),
     vscode.commands.registerCommand('localhostAI.clearCodebaseIndex', async () => {
       for (const folder of vscode.workspace.workspaceFolders ?? []) {
         await chatEngine.codebase.get(folder).clear();
       }
-      vscode.window.setStatusBarMessage('LocalHost AI: codebase index cleared', 3000);
+      vscode.window.setStatusBarMessage(vscode.l10n.t('LocalHost AI: codebase index cleared'), 3000);
     })
   );
 
@@ -116,16 +128,67 @@ export function activate(context: vscode.ExtensionContext): void {
   void apiKeys.load().finally(() => discovery.refreshServers());
 }
 
+/** Lets the user pin the model used for inline completions (or go back to automatic). */
+async function selectCompletionModel(
+  services: ExtensionServices,
+  provider: LocalHostInlineCompletionProvider
+): Promise<void> {
+  const current = getSettings().inlineCompletions.model;
+  const chosen = provider.completionModel();
+  type Item = vscode.QuickPickItem & { value?: string };
+  const toItem = (m: (typeof all)[number]): Item => ({
+    label: m.id,
+    description: [m.providerLabel, m.caps.parameterSize, m.caps.loaded ? 'loaded' : undefined].filter(Boolean).join(' · '),
+    value: `${m.providerId}:${m.id}`,
+    picked: current === `${m.providerId}:${m.id}` || current === m.id,
+  });
+  const all = services.modelInfo.chatModels().sort((a, b) => a.id.localeCompare(b.id));
+  const fim = all.filter((m) => m.caps.fim);
+  const other = all.filter((m) => !m.caps.fim);
+  const items: Item[] = [
+    {
+      label: '$(sparkle) Automatic',
+      description: chosen && !current ? `now ${chosen.id}` : undefined,
+      detail: 'The best small model that supports fill-in-the-middle',
+      value: '',
+      picked: !current,
+    },
+    ...(fim.length ? [{ label: 'Fill-in-the-middle models', kind: vscode.QuickPickItemKind.Separator }, ...fim.map(toItem)] : []),
+    ...(other.length
+      ? [{ label: 'Other models (may not support autocomplete)', kind: vscode.QuickPickItemKind.Separator }, ...other.map(toItem)]
+      : []),
+  ];
+  const picked = await vscode.window.showQuickPick(items, {
+    title: vscode.l10n.t('LocalHost AI: Autocomplete Model'),
+    placeHolder: vscode.l10n.t('Small coder models (e.g. qwen2.5-coder:1.5b) are fastest'),
+    matchOnDescription: true,
+  });
+  if (!picked || picked.value === undefined) {
+    return;
+  }
+  await vscode.workspace
+    .getConfiguration('localhostAI')
+    .update('inlineCompletions.model', picked.value, vscode.ConfigurationTarget.Global);
+  if (!getSettings().inlineCompletions.enabled) {
+    const on = await vscode.window.showInformationMessage(vscode.l10n.t('Inline completions are off.'), 'Turn On');
+    if (on) {
+      await vscode.workspace
+        .getConfiguration('localhostAI')
+        .update('inlineCompletions.enabled', true, vscode.ConfigurationTarget.Global);
+    }
+  }
+}
+
 /** Builds or refreshes the @codebase index for every workspace folder, with progress. */
 async function indexCodebase(chatEngine: ChatEngine, logger: ChannelLogger): Promise<void> {
   const folders = vscode.workspace.workspaceFolders ?? [];
   if (folders.length === 0) {
-    void vscode.window.showInformationMessage('Open a folder to index it for @codebase.');
+    void vscode.window.showInformationMessage(vscode.l10n.t('Open a folder to index it for @codebase.'));
     return;
   }
   try {
     await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: 'LocalHost AI: Indexing codebase', cancellable: true },
+      { location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('LocalHost AI: Indexing codebase'), cancellable: true },
       async (progress, token) => {
         const controller = new AbortController();
         const sub = token.onCancellationRequested(() => controller.abort());
@@ -144,14 +207,14 @@ async function indexCodebase(chatEngine: ChatEngine, logger: ChannelLogger): Pro
     const files = totals.reduce((n, i) => n + i.fileCount, 0);
     const chunks = totals.reduce((n, i) => n + i.chunkCount, 0);
     void vscode.window.showInformationMessage(
-      `LocalHost AI: indexed ${files} files (${chunks} chunks). Type @codebase in chat to search it.`
+      vscode.l10n.t('LocalHost AI: indexed {0} files ({1} chunks). Type @codebase in chat to search it.', files, chunks)
     );
   } catch (err) {
     if (err instanceof Error && /cancel/i.test(err.message)) {
       return;
     }
     logger.error('Codebase indexing failed', err);
-    void vscode.window.showErrorMessage(`LocalHost AI: ${err instanceof Error ? err.message : String(err)}`);
+    void vscode.window.showErrorMessage(vscode.l10n.t('LocalHost AI: {0}', err instanceof Error ? err.message : String(err)));
   }
 }
 

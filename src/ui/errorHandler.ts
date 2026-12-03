@@ -42,7 +42,7 @@ export async function handleExtensionError(err: unknown, logger: Logger): Promis
       }
       case 'TIMEOUT': {
         const action = await vscode.window.showWarningMessage(
-          `${message} Try increasing localhostAI.requestTimeoutMs or reducing contextLength.`,
+          vscode.l10n.t('{0} Try increasing localhostAI.requestTimeoutMs or reducing contextLength.', message),
           'Open Settings',
           'Show Log'
         );
@@ -57,7 +57,7 @@ export async function handleExtensionError(err: unknown, logger: Logger): Promis
       }
       case 'CONTEXT_OVERFLOW': {
         const action = await vscode.window.showWarningMessage(
-          `${message} Reduce localhostAI.contextLength or start a new chat.`,
+          vscode.l10n.t('{0} Reduce localhostAI.contextLength or start a new chat.', message),
           'Open Settings',
           'Show Log'
         );
@@ -66,7 +66,7 @@ export async function handleExtensionError(err: unknown, logger: Logger): Promis
       }
       case 'OUT_OF_MEMORY': {
         const action = await vscode.window.showErrorMessage(
-          `${message} Try a smaller model or a lower quantization.`,
+          vscode.l10n.t('{0} Try a smaller model or a lower quantization.', message),
           'Select Model',
           'Show Log'
         );

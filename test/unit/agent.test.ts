@@ -4,7 +4,7 @@ import * as path from 'path';
 import { buildAgentSystemPrompt } from '../../src/agent/agentPrompt';
 import { fitAgentMessages, totalTokens } from '../../src/agent/history';
 import { unifiedLineDiff } from '../../src/agent/lineDiff';
-import { resolveWorkspacePath, toWorkspaceRelative } from '../../src/agent/paths';
+import { resolveWorkspacePath, resolveWorkspacePathWith, toWorkspaceRelative } from '../../src/agent/paths';
 import { extractTextToolCalls, parseToolArguments, ToolCallAccumulator } from '../../src/provider/toolCalls';
 import type { ChatMessage } from '../../src/provider/types';
 import { stripThinking } from '../../src/utils/text';
@@ -89,6 +89,21 @@ test('resolveWorkspacePath keeps paths inside the workspace', () => {
   assert.throws(() => resolveWorkspacePath(root, '/../outside.txt'), /outside the workspace/);
   assert.throws(() => resolveWorkspacePath(root, '  '), /required/);
   assert.equal(toWorkspaceRelative(root, path.join(root, 'src', 'a.ts')), 'src/a.ts');
+});
+
+test('resolveWorkspacePath treats /src/x as workspace-relative but refuses real absolute paths (POSIX and Windows)', () => {
+  const posix = (input: string): string => resolveWorkspacePathWith(path.posix, '/work/project', input);
+  assert.equal(posix('/src/a.ts'), '/work/project/src/a.ts');
+  assert.equal(posix('/work/project/src/a.ts'), '/work/project/src/a.ts');
+  assert.throws(() => posix('/work/other/x.txt'), /outside the workspace/);
+  assert.throws(() => posix('/../outside.txt'), /outside the workspace/);
+  assert.throws(() => posix('//server/share'), /outside the workspace/);
+
+  const win = (input: string): string => resolveWorkspacePathWith(path.win32, 'D:\\work\\project', input);
+  assert.equal(win('/src/a.ts'), 'D:\\work\\project\\src\\a.ts');
+  assert.equal(win('src\\a.ts'), 'D:\\work\\project\\src\\a.ts');
+  assert.throws(() => win('/Work/other/x.txt'), /outside the workspace/);
+  assert.throws(() => win('C:\\Windows\\system.ini'), /outside the workspace/);
 });
 
 test('unifiedLineDiff shows changed lines with context', () => {

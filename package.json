@@ -1,8 +1,8 @@
 {
   "name": "localhost-ai",
-  "displayName": "LocalHost AI",
-  "description": "Use local models from Ollama, LM Studio, or any OpenAI-compatible server directly in VS Code. Everything stays on localhost, with no telemetry.",
-  "version": "0.6.0",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "version": "1.0.0",
   "publisher": "LocalHostAI",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -34,6 +34,7 @@
   "categories": [
     "AI",
     "Chat",
+    "Machine Learning",
     "Programming Languages"
   ],
   "keywords": [
@@ -41,9 +42,12 @@
     "lm studio",
     "local llm",
     "offline ai",
-    "localhost",
-    "chat",
-    "code assistant"
+    "private ai",
+    "agent",
+    "mcp",
+    "autocomplete",
+    "code assistant",
+    "llama.cpp"
   ],
   "activationEvents": [
     "onStartupFinished",
@@ -55,129 +59,187 @@
     "commands": [
       {
         "command": "localhostAI.selectModel",
-        "title": "Select Model",
-        "category": "LocalHost AI"
+        "title": "%command.selectModel.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.checkServers",
-        "title": "Check Server Status",
-        "category": "LocalHost AI"
+        "title": "%command.checkServers.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.explainSelection",
-        "title": "Explain Selection",
-        "category": "LocalHost AI"
+        "title": "%command.explainSelection.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.refactorSelection",
-        "title": "Refactor Selection",
-        "category": "LocalHost AI"
+        "title": "%command.refactorSelection.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.addDocstring",
-        "title": "Add Docstring",
-        "category": "LocalHost AI"
+        "title": "%command.addDocstring.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.toggleInlineCompletions",
-        "title": "Toggle Inline Completions",
-        "category": "LocalHost AI"
+        "title": "%command.toggleInlineCompletions.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.showOutput",
-        "title": "Show Output Log",
-        "category": "LocalHost AI"
+        "title": "%command.showOutput.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.fixProblems",
-        "title": "Fix Problems",
-        "category": "LocalHost AI"
+        "title": "%command.fixProblems.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.generateTests",
-        "title": "Generate Unit Tests",
-        "category": "LocalHost AI"
+        "title": "%command.generateTests.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.generateCommitMessage",
-        "title": "Generate Commit Message",
-        "category": "LocalHost AI",
+        "title": "%command.generateCommitMessage.title%",
+        "category": "%command.category%",
         "icon": "$(sparkle)"
       },
       {
         "command": "localhostAI.runCustomPrompt",
-        "title": "Run Custom Prompt...",
-        "category": "LocalHost AI"
+        "title": "%command.runCustomPrompt.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.setCustomServerApiKey",
-        "title": "Set Custom Server API Key (Secure)",
-        "category": "LocalHost AI"
+        "title": "%command.setCustomServerApiKey.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.clearCustomServerApiKey",
-        "title": "Clear Stored Custom Server API Key",
-        "category": "LocalHost AI"
+        "title": "%command.clearCustomServerApiKey.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.applyProposal",
-        "title": "Apply Proposed Edit",
-        "category": "LocalHost AI",
+        "title": "%command.applyProposal.title%",
+        "category": "%command.category%",
         "icon": "$(check)"
       },
       {
         "command": "localhostAI.discardProposal",
-        "title": "Discard Proposed Edit",
-        "category": "LocalHost AI",
+        "title": "%command.discardProposal.title%",
+        "category": "%command.category%",
         "icon": "$(discard)"
       },
       {
         "command": "localhostAI.chat.runAction",
-        "title": "Run Chat Action",
-        "category": "LocalHost AI"
+        "title": "%command.chat.runAction.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.openChat",
-        "title": "Open Chat",
-        "category": "LocalHost AI",
+        "title": "%command.openChat.title%",
+        "category": "%command.category%",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "localhostAI.newChat",
-        "title": "New Chat",
-        "category": "LocalHost AI",
+        "title": "%command.newChat.title%",
+        "category": "%command.category%",
         "icon": "$(add)"
       },
       {
         "command": "localhostAI.openChatInEditor",
-        "title": "Open Chat in Editor",
-        "category": "LocalHost AI",
+        "title": "%command.openChatInEditor.title%",
+        "category": "%command.category%",
         "icon": "$(link-external)"
       },
       {
         "command": "localhostAI.addSelectionToChat",
-        "title": "Add Selection to Chat",
-        "category": "LocalHost AI"
+        "title": "%command.addSelectionToChat.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.inlineChat",
-        "title": "Inline Chat (Edit at Cursor)",
-        "category": "LocalHost AI"
+        "title": "%command.inlineChat.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.indexCodebase",
-        "title": "Index Codebase for @codebase",
-        "category": "LocalHost AI"
+        "title": "%command.indexCodebase.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.clearCodebaseIndex",
-        "title": "Clear Codebase Index",
-        "category": "LocalHost AI"
+        "title": "%command.clearCodebaseIndex.title%",
+        "category": "%command.category%"
       },
       {
         "command": "localhostAI.createProjectRules",
-        "title": "Create Project Rules (AGENTS.md)",
-        "category": "LocalHost AI"
+        "title": "%command.createProjectRules.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "localhostAI.pullModel",
+        "title": "%command.pullModel.title%",
+        "category": "%command.category%",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "localhostAI.loadModel",
+        "title": "%command.loadModel.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "localhostAI.unloadModel",
+        "title": "%command.unloadModel.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "localhostAI.selectCompletionModel",
+        "title": "%command.selectCompletionModel.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "localhostAI.toggleNextEdit",
+        "title": "%command.toggleNextEdit.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "localhostAI.acceptNextEdit",
+        "title": "%command.acceptNextEdit.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "localhostAI.dismissNextEdit",
+        "title": "%command.dismissNextEdit.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "localhostAI.mcp.showServers",
+        "title": "%command.mcp.showServers.title%",
+        "category": "%command.category%",
+        "icon": "$(server)"
+      },
+      {
+        "command": "localhostAI.mcp.restartServers",
+        "title": "%command.mcp.restartServers.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "localhostAI.showUsage",
+        "title": "%command.showUsage.title%",
+        "category": "%command.category%",
+        "icon": "$(graph)"
+      },
+      {
+        "command": "localhostAI.clearUsage",
+        "title": "%command.clearUsage.title%",
+        "category": "%command.category%"
       }
     ],
     "menus": {
@@ -249,6 +311,14 @@
         {
           "command": "localhostAI.chat.runAction",
           "when": "false"
+        },
+        {
+          "command": "localhostAI.acceptNextEdit",
+          "when": "localhostAI.nextEditVisible"
+        },
+        {
+          "command": "localhostAI.dismissNextEdit",
+          "when": "localhostAI.nextEditVisible"
         }
       ],
       "view/title": [
@@ -263,107 +333,107 @@
       {
         "id": "localhostai.chat",
         "name": "localhost",
-        "fullName": "LocalHost AI",
-        "description": "Chat and code with local LLMs (Ollama, LM Studio, or OpenAI-compatible servers)",
+        "fullName": "%chatParticipant.localhostai.chat.fullName%",
+        "description": "%chatParticipant.localhostai.chat.description%",
         "isSticky": true,
         "commands": [
           {
             "name": "explain",
-            "description": "Explain the selected code or active file"
+            "description": "%chatParticipant.localhostai.chat.command.explain.description%"
           },
           {
             "name": "refactor",
-            "description": "Suggest a refactoring for the selected code"
+            "description": "%chatParticipant.localhostai.chat.command.refactor.description%"
           },
           {
             "name": "docstring",
-            "description": "Generate a docstring or doc comment for the selected code"
+            "description": "%chatParticipant.localhostai.chat.command.docstring.description%"
           },
           {
             "name": "fix",
-            "description": "Fix problems in the selected code (uses editor diagnostics)"
+            "description": "%chatParticipant.localhostai.chat.command.fix.description%"
           },
           {
             "name": "tests",
-            "description": "Generate unit tests for the selected code or active file"
+            "description": "%chatParticipant.localhostai.chat.command.tests.description%"
           },
           {
             "name": "commit",
-            "description": "Write a commit message for the staged Git changes"
+            "description": "%chatParticipant.localhostai.chat.command.commit.description%"
           },
           {
             "name": "new",
-            "description": "Create a new file from a description"
+            "description": "%chatParticipant.localhostai.chat.command.new.description%"
           },
           {
             "name": "prompt",
-            "description": "Run a custom prompt from localhostAI.customPrompts: /prompt <name> [input]"
+            "description": "%chatParticipant.localhostai.chat.command.prompt.description%"
           }
         ]
       }
     ],
     "configuration": {
-      "title": "LocalHost AI",
+      "title": "%config.title%",
       "properties": {
         "localhostAI.ollamaUrl": {
           "type": "string",
           "default": "http://localhost:11434/v1",
           "scope": "machine",
-          "markdownDescription": "OpenAI-compatible base URL for Ollama. Leave empty to disable Ollama discovery. Can only be set in user settings, so a cloned repository cannot redirect your code or API key."
+          "markdownDescription": "%config.ollamaUrl.markdownDescription%"
         },
         "localhostAI.lmStudioUrl": {
           "type": "string",
           "default": "http://localhost:1234/v1",
           "scope": "machine",
-          "markdownDescription": "OpenAI-compatible base URL for LM Studio. Leave empty to disable LM Studio discovery. Can only be set in user settings, so a cloned repository cannot redirect your code or API key."
+          "markdownDescription": "%config.lmStudioUrl.markdownDescription%"
         },
         "localhostAI.customServerName": {
           "type": "string",
           "default": "Custom",
-          "description": "Display label for the custom OpenAI-compatible server."
+          "description": "%config.customServerName.description%"
         },
         "localhostAI.customServerUrl": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Optional OpenAI-compatible base URL for a custom local server (e.g. http://localhost:8080/v1 for llama.cpp or vLLM). Can only be set in user settings, so a cloned repository cannot redirect your code or API key."
+          "markdownDescription": "%config.customServerUrl.markdownDescription%"
         },
         "localhostAI.customServerApiKey": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Deprecated: prefer the 'LocalHost AI: Set Custom Server API Key (Secure)' command, which stores the key in your OS keychain. Plain-text Bearer token sent only to localhostAI.customServerUrl; used only when no securely stored key exists. Can only be set in user settings, so a cloned repository cannot redirect your code or API key."
+          "markdownDescription": "%config.customServerApiKey.markdownDescription%"
         },
         "localhostAI.temperature": {
           "type": "number",
           "default": 0.2,
           "minimum": 0,
           "maximum": 2,
-          "description": "Default sampling temperature for chat and code actions."
+          "description": "%config.temperature.description%"
         },
         "localhostAI.contextLength": {
           "type": "integer",
           "default": 8192,
           "minimum": 512,
           "maximum": 131072,
-          "description": "Default context window token budget used to trim chat history and workspace context. When localhostAI.autoDetectContextLength is on, this is capped to the context window the server reports for the active model."
+          "description": "%config.contextLength.description%"
         },
         "localhostAI.maxResponseTokens": {
           "type": "integer",
           "default": 1024,
           "minimum": 64,
           "maximum": 32768,
-          "description": "Default maximum tokens generated per response."
+          "description": "%config.maxResponseTokens.description%"
         },
         "localhostAI.systemPrompt": {
           "type": "string",
           "default": "You are LocalHost AI, a concise, accurate coding assistant running locally on the developer's machine. Prefer clear, idiomatic code and brief explanations.",
-          "description": "Default system prompt sent to local models."
+          "description": "%config.systemPrompt.description%"
         },
         "localhostAI.modelOverrides": {
           "type": "object",
           "default": {},
-          "description": "Per-model parameter overrides keyed by model ID (e.g. \"qwen2.5-coder:7b\") or \"provider:modelId\".",
+          "description": "%config.modelOverrides.description%",
           "additionalProperties": {
             "type": "object",
             "properties": {
@@ -394,53 +464,64 @@
           "default": 1500,
           "minimum": 250,
           "maximum": 10000,
-          "description": "Timeout in milliseconds when probing local servers on startup or refresh."
+          "description": "%config.discoveryTimeoutMs.description%"
         },
         "localhostAI.requestTimeoutMs": {
           "type": "integer",
           "default": 60000,
           "minimum": 5000,
           "maximum": 600000,
-          "description": "Timeout in milliseconds for chat, code action, and completion requests."
+          "description": "%config.requestTimeoutMs.description%"
         },
         "localhostAI.inlineCompletions.enabled": {
           "type": "boolean",
           "default": false,
-          "description": "Enable experimental fill-in-the-middle inline completions (off by default)."
+          "description": "%config.inlineCompletions.enabled.description%"
         },
         "localhostAI.inlineCompletions.debounceMs": {
           "type": "integer",
           "default": 400,
           "minimum": 100,
           "maximum": 3000,
-          "description": "Debounce delay in milliseconds before sending an inline completion request."
+          "description": "%config.inlineCompletions.debounceMs.description%"
         },
         "localhostAI.inlineCompletions.maxTokens": {
           "type": "integer",
           "default": 128,
           "minimum": 16,
           "maximum": 512,
-          "description": "Maximum tokens to generate for each inline completion."
+          "description": "%config.inlineCompletions.maxTokens.description%"
+        },
+        "localhostAI.inlineCompletions.model": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "%config.inlineCompletions.model.markdownDescription%"
+        },
+        "localhostAI.inlineCompletions.crossFileContext": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.inlineCompletions.crossFileContext.description%"
         },
         "localhostAI.autoDetectContextLength": {
           "type": "boolean",
           "default": true,
-          "description": "Read each model's context window from Ollama (/api/show) or LM Studio (/api/v0/models) and cap localhostAI.contextLength to it. Detection never raises the configured budget."
+          "description": "%config.autoDetectContextLength.description%"
         },
         "localhostAI.previewEdits": {
           "type": "boolean",
           "default": true,
-          "description": "Show a side-by-side diff and ask before applying generated edits (Refactor, Add Docstring, Fix, custom prompts, chat \"Apply to Selection\"). When off, edits are applied immediately (still undoable)."
+          "description": "%config.previewEdits.description%"
         },
         "localhostAI.languageModelProvider.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Offer your local models in VS Code's built-in Chat model picker so they can be used outside @localhost (requires VS Code 1.104+)."
+          "description": "%config.languageModelProvider.enabled.description%"
         },
         "localhostAI.customPrompts": {
           "type": "array",
           "default": [],
-          "markdownDescription": "Reusable prompt templates, run with **LocalHost AI: Run Custom Prompt...** or `@localhost /prompt <name>`. Placeholders: `${selection}`, `${file}`, `${fileName}`, `${language}`, `${input}` (asks you for text). `mode`: `markdown` shows the answer beside the editor, `replace` replaces the selection (with diff preview), `newFile` opens the result in a new editor.",
+          "markdownDescription": "%config.customPrompts.markdownDescription%",
           "items": {
             "type": "object",
             "required": [
@@ -476,13 +557,13 @@
         "localhostAI.agent.autoApproveEdits": {
           "type": "boolean",
           "default": false,
-          "description": "Agent mode: apply file edits without asking. Off by default — you review each diff in the chat.",
+          "description": "%config.agent.autoApproveEdits.description%",
           "scope": "application"
         },
         "localhostAI.agent.autoApproveCommands": {
           "type": "boolean",
           "default": false,
-          "markdownDescription": "Agent mode: run terminal commands without asking. **Not recommended** — commands run with your user permissions.",
+          "markdownDescription": "%config.agent.autoApproveCommands.markdownDescription%",
           "scope": "application"
         },
         "localhostAI.agent.maxSteps": {
@@ -490,60 +571,145 @@
           "default": 20,
           "minimum": 1,
           "maximum": 50,
-          "description": "Agent mode: maximum model/tool round trips per request."
+          "description": "%config.agent.maxSteps.description%"
         },
         "localhostAI.agent.commandTimeoutMs": {
           "type": "integer",
           "default": 120000,
           "minimum": 5000,
           "maximum": 600000,
-          "description": "Agent mode: timeout for each approved terminal command."
+          "description": "%config.agent.commandTimeoutMs.description%"
         },
         "localhostAI.projectRules.enabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Add the workspace's `AGENTS.md`, `.localhostai/rules.md` and `.localhostai/rules/*.md` to every chat, agent and edit request. Ignored in Restricted Mode."
+          "markdownDescription": "%config.projectRules.enabled.markdownDescription%"
         },
         "localhostAI.projectRules.maxChars": {
           "type": "integer",
           "default": 6000,
           "minimum": 500,
           "maximum": 32000,
-          "description": "Most characters of project rules added to the system prompt."
+          "description": "%config.projectRules.maxChars.description%"
         },
         "localhostAI.codebase.embeddingModel": {
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "markdownDescription": "Embedding model for `@codebase` search, e.g. `nomic-embed-text` or `bge-m3`. Leave empty to pick the best installed embedding model automatically."
+          "markdownDescription": "%config.codebase.embeddingModel.markdownDescription%"
         },
         "localhostAI.codebase.maxFiles": {
           "type": "integer",
           "default": 3000,
           "minimum": 50,
           "maximum": 20000,
-          "description": "Most files indexed per workspace folder for @codebase search."
+          "description": "%config.codebase.maxFiles.description%"
         },
         "localhostAI.codebase.topK": {
           "type": "integer",
           "default": 8,
           "minimum": 1,
           "maximum": 30,
-          "description": "Code chunks added to the prompt for each @codebase search."
+          "description": "%config.codebase.topK.description%"
+        },
+        "localhostAI.nextEdit.enabled": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "%config.nextEdit.enabled.markdownDescription%"
+        },
+        "localhostAI.nextEdit.model": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "%config.nextEdit.model.markdownDescription%"
+        },
+        "localhostAI.nextEdit.debounceMs": {
+          "type": "integer",
+          "default": 800,
+          "minimum": 200,
+          "maximum": 5000,
+          "description": "%config.nextEdit.debounceMs.description%"
+        },
+        "localhostAI.agent.runInTerminal": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "%config.agent.runInTerminal.markdownDescription%"
+        },
+        "localhostAI.mcp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "%config.mcp.enabled.description%"
+        },
+        "localhostAI.mcp.servers": {
+          "type": "object",
+          "default": {},
+          "scope": "application",
+          "markdownDescription": "%config.mcp.servers.markdownDescription%",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "Program to run (stdio server)."
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string",
+                "description": "Streamable HTTP endpoint (remote server)."
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "autoApprove": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Tool names that run without asking (\"*\" for all)."
+              },
+              "disabled": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "localhostAI.usageStats.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.usageStats.enabled.description%"
         }
       }
     },
     "languageModelChatProviders": [
       {
         "vendor": "localhostai",
-        "displayName": "LocalHost AI"
+        "displayName": "%languageModelChatProvider.localhostai.displayName%"
       }
     ],
     "viewsContainers": {
       "activitybar": [
         {
           "id": "localhostAI",
-          "title": "LocalHost AI",
+          "title": "%viewsContainer.activitybar.localhostAI.title%",
           "icon": "media/chat-icon.svg"
         }
       ]
@@ -553,7 +719,7 @@
         {
           "type": "webview",
           "id": "localhostAI.chatView",
-          "name": "Chat"
+          "name": "%view.localhostAI.chatView.name%"
         }
       ]
     },
@@ -574,6 +740,93 @@
         "key": "ctrl+alt+k",
         "mac": "cmd+alt+k",
         "when": "editorTextFocus"
+      },
+      {
+        "command": "localhostAI.acceptNextEdit",
+        "key": "tab",
+        "when": "editorTextFocus && localhostAI.nextEditVisible && !inlineSuggestionVisible && !suggestWidgetVisible && !inSnippetMode && !editorTabMovesFocus"
+      },
+      {
+        "command": "localhostAI.dismissNextEdit",
+        "key": "escape",
+        "when": "editorTextFocus && localhostAI.nextEditVisible && !suggestWidgetVisible"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "gettingStarted",
+        "title": "%walkthrough.gettingStarted.title%",
+        "description": "%walkthrough.gettingStarted.description%",
+        "steps": [
+          {
+            "id": "server",
+            "title": "%walkthrough.gettingStarted.server.title%",
+            "description": "%walkthrough.gettingStarted.server.description%",
+            "media": {
+              "markdown": "media/walkthrough/server.md"
+            },
+            "completionEvents": [
+              "onCommand:localhostAI.checkServers"
+            ]
+          },
+          {
+            "id": "model",
+            "title": "%walkthrough.gettingStarted.model.title%",
+            "description": "%walkthrough.gettingStarted.model.description%",
+            "media": {
+              "markdown": "media/walkthrough/model.md"
+            },
+            "completionEvents": [
+              "onCommand:localhostAI.selectModel",
+              "onCommand:localhostAI.pullModel"
+            ]
+          },
+          {
+            "id": "chat",
+            "title": "%walkthrough.gettingStarted.chat.title%",
+            "description": "%walkthrough.gettingStarted.chat.description%",
+            "media": {
+              "markdown": "media/walkthrough/chat.md"
+            },
+            "completionEvents": [
+              "onCommand:localhostAI.openChat"
+            ]
+          },
+          {
+            "id": "agent",
+            "title": "%walkthrough.gettingStarted.agent.title%",
+            "description": "%walkthrough.gettingStarted.agent.description%",
+            "media": {
+              "markdown": "media/walkthrough/agent.md"
+            },
+            "completionEvents": [
+              "onCommand:localhostAI.mcp.showServers"
+            ]
+          },
+          {
+            "id": "autocomplete",
+            "title": "%walkthrough.gettingStarted.autocomplete.title%",
+            "description": "%walkthrough.gettingStarted.autocomplete.description%",
+            "media": {
+              "markdown": "media/walkthrough/autocomplete.md"
+            },
+            "completionEvents": [
+              "onCommand:localhostAI.toggleInlineCompletions",
+              "onSettingChanged:localhostAI.inlineCompletions.enabled"
+            ]
+          },
+          {
+            "id": "rules",
+            "title": "%walkthrough.gettingStarted.rules.title%",
+            "description": "%walkthrough.gettingStarted.rules.description%",
+            "media": {
+              "markdown": "media/walkthrough/rules.md"
+            },
+            "completionEvents": [
+              "onCommand:localhostAI.createProjectRules"
+            ]
+          }
+        ]
       }
     ]
   },
@@ -607,5 +860,11 @@
     "ovsx": "^0.10.2",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.74.0"
-  }
+  },
+  "l10n": "./l10n",
+  "galleryBanner": {
+    "color": "#1e1e1e",
+    "theme": "dark"
+  },
+  "qna": "https://github.com/Bhavik-Jikadara/LocalHostAI/discussions"
 }

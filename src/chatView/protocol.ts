@@ -7,9 +7,11 @@ export type ChatMode = 'ask' | 'agent';
 
 export interface ContextChip {
   id: string;
-  kind: 'file' | 'selection' | 'symbol';
+  kind: 'file' | 'selection' | 'symbol' | 'image';
   label: string;
   detail?: string;
+  /** Small preview (data URL) for image chips. */
+  thumb?: string;
 }
 
 export type ToolStatus = 'running' | 'awaiting-approval' | 'done' | 'error' | 'rejected';
@@ -49,6 +51,8 @@ export interface UiMessage {
   pending?: boolean;
   /** Files an agent turn changed, which "Undo" restores. */
   checkpoint?: { files: string[]; reverted?: boolean };
+  /** Tokens the server reported for the (last) request of an assistant turn. */
+  usage?: { promptTokens: number; completionTokens: number };
 }
 
 export interface ConversationSummary {
@@ -136,6 +140,8 @@ export interface ViewState {
   /** Embedding-only models hidden from the picker. */
   hiddenModelCount: number;
   modelNotice?: ModelNotice;
+  /** How full the active model's context is; undefined for an empty chat. */
+  contextMeter?: { used: number; limit: number; estimated: boolean };
 }
 
 /** An entry in the composer's @-mention menu. */
@@ -162,6 +168,7 @@ export type WebviewToExtension =
   | { type: 'setMode'; mode: ChatMode }
   | { type: 'attachFile' }
   | { type: 'attachSelection' }
+  | { type: 'attachImage'; dataUrl: string; name: string; thumb?: string }
   | { type: 'removeChip'; id: string }
   | { type: 'toggleActiveEditor'; value: boolean }
   | { type: 'codeAction'; action: CodeActionType; code: string; language?: string }
@@ -169,6 +176,7 @@ export type WebviewToExtension =
   | { type: 'openToolDiff'; toolCallId: string }
   | { type: 'retry' }
   | { type: 'refreshModels' }
+  | { type: 'modelAction'; action: 'pull' | 'load' | 'unload'; key?: string }
   | { type: 'openSettings' }
   | { type: 'openInEditor' }
   | { type: 'errorAction'; action: UiErrorAction }
@@ -182,7 +190,7 @@ export type ExtensionToWebview =
   | { type: 'state'; state: ViewState }
   | { type: 'message'; message: UiMessage }
   | { type: 'delta'; messageId: string; text: string }
-  | { type: 'busy'; busy: boolean }
+  | { type: 'busy'; busy: boolean; contextMeter?: ViewState['contextMeter'] }
   | { type: 'editorContext'; label?: string }
   | { type: 'prefill'; text: string }
   | { type: 'focusInput' }

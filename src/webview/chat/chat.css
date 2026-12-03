@@ -685,3 +685,68 @@ details.thinking summary { cursor: pointer; font-size: 12px; }
   .model-badges { display: none; }
 }
 .setup-list code { white-space: nowrap; }
+
+/* Image chips */
+.chip-thumb {
+  width: 18px;
+  height: 18px;
+  object-fit: cover;
+  border-radius: 3px;
+  flex: none;
+}
+.chip.small .chip-thumb {
+  width: 14px;
+  height: 14px;
+}
+.composer.drop-target {
+  outline: 1px dashed var(--vscode-focusBorder);
+  outline-offset: -2px;
+}
+
+/* Context meter */
+.meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  margin-right: 4px;
+  white-space: nowrap;
+}
+.meter-bar {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  overflow: hidden;
+}
+.meter-fill {
+  display: block;
+  height: 100%;
+  background: var(--vscode-progressBar-background);
+}
+.meter.warn .meter-fill {
+  background: var(--vscode-editorWarning-foreground);
+}
+.meter.full .meter-fill {
+  background: var(--vscode-editorError-foreground);
+}
+.meter.full .meter-text {
+  color: var(--vscode-editorError-foreground);
+}
+@media (max-width: 360px) {
+  .meter-text {
+    display: none;
+  }
+}
+
+/* Load / unload buttons in the model menu */
+.model-row .model-load {
+  visibility: hidden;
+  margin-left: 2px;
+  padding: 0 2px;
+}
+.model-row:hover .model-load,
+.model-row.focused .model-load {
+  visibility: visible;
+}

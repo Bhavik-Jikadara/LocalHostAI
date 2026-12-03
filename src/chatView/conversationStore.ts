@@ -95,10 +95,12 @@ function compactForStorage(message: StoredMessage): StoredMessage {
   return {
     ...message,
     pending: undefined,
-    llm: message.llm.map((m) =>
-      m.role === 'tool' && m.content.length > MAX_STORED_TOOL_OUTPUT
-        ? { ...m, content: `${m.content.slice(0, MAX_STORED_TOOL_OUTPUT)}\n[truncated]` }
-        : m
-    ),
+    llm: message.llm.map((m) => {
+      // Images can be megabytes each; they stay in memory for this session only.
+      const { images: _images, ...rest } = m;
+      return rest.role === 'tool' && rest.content.length > MAX_STORED_TOOL_OUTPUT
+        ? { ...rest, content: `${rest.content.slice(0, MAX_STORED_TOOL_OUTPUT)}\n[truncated]` }
+        : rest;
+    }),
   };
 }

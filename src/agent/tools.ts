@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from 'child_process';
+import { runInAgentTerminal } from './terminalRunner';
+import { reportEvent } from '../usage/usageStats';
 import { StringDecoder } from 'string_decoder';
 import * as vscode from 'vscode';
 import { parseToolArguments } from '../provider/toolCalls';
@@ -18,6 +20,8 @@ export interface AgentSettings {
   autoApproveCommands: boolean;
   maxSteps: number;
   commandTimeoutMs: number;
+  /** Run commands in a visible terminal (shell integration) instead of a hidden process. */
+  runInTerminal: boolean;
 }
 
 export function getAgentSettings(): AgentSettings {
@@ -27,6 +31,7 @@ export function getAgentSettings(): AgentSettings {
     autoApproveCommands: cfg.get<boolean>('autoApproveCommands', false),
     maxSteps: Math.min(50, Math.max(1, cfg.get<number>('maxSteps', 20))),
     commandTimeoutMs: Math.min(600000, Math.max(5000, cfg.get<number>('commandTimeoutMs', 120000))),
+    runInTerminal: cfg.get<boolean>('runInTerminal', true),
   };
 }
 
@@ -52,6 +57,8 @@ export interface ToolRunContext {
   beforeChange?(uri: vscode.Uri): Promise<void>;
   /** Semantic search over the indexed workspace; undefined when no index is available. */
   searchCodebase?(query: string, signal: AbortSignal): Promise<string | undefined>;
+  /** Runs tools that are not built in (MCP); resolves undefined for unknown names. */
+  callExternalTool?(name: string, rawArgs: string): Promise<ToolResult | undefined>;
 }
 
 export interface ToolResult {
@@ -306,7 +313,31 @@ export function describeToolCall(name: string, rawArgs: string): string {
   }
 }
 
+const BUILT_IN_TOOL_NAMES = new Set([
+  'list_files',
+  'read_file',
+  'search_text',
+  'edit_file',
+  'write_file',
+  'run_command',
+  'get_diagnostics',
+  'find_symbols',
+  'rename_symbol',
+  'delete_file',
+  'codebase_search',
+]);
+
 export async function runAgentTool(name: string, rawArgs: string, ctx: ToolRunContext): Promise<ToolResult> {
+  if (!BUILT_IN_TOOL_NAMES.has(name) && ctx.callExternalTool) {
+    try {
+      const external = await ctx.callExternalTool(name, rawArgs);
+      if (external) {
+        return external;
+      }
+    } catch (err) {
+      return fail(message(err));
+    }
+  }
   let args: Record<string, unknown>;
   try {
     args = parseToolArguments(rawArgs);
@@ -562,6 +593,7 @@ async function applyFileChange(
 
   const added = diff.split('\n').filter((l) => l.startsWith('+')).length;
   const removed = diff.split('\n').filter((l) => l.startsWith('-')).length;
+  reportEvent('agentFileChanges');
   return {
     output: `${exists ? 'Updated' : 'Created'} ${rel} (+${added} -${removed} lines).`,
     summary: `${exists ? 'Updated' : 'Created'} (+${added} -${removed})`,
@@ -587,7 +619,11 @@ async function runCommand(args: Record<string, unknown>, ctx: ToolRunContext): P
     }
   }
 
-  const result = await execShell(command, ctx.root.fsPath, ctx.settings.commandTimeoutMs, ctx.signal);
+  const inTerminal = ctx.settings.runInTerminal
+    ? await runInAgentTerminal(command, ctx.root, ctx.settings.commandTimeoutMs, ctx.signal)
+    : undefined;
+  reportEvent('agentCommands');
+  const result = inTerminal ?? (await execShell(command, ctx.root.fsPath, ctx.settings.commandTimeoutMs, ctx.signal));
   const output = truncateMiddle(result.output.trim(), MAX_OUTPUT_CHARS) || '(no output)';
   const status = result.timedOut
     ? `timed out after ${Math.round(ctx.settings.commandTimeoutMs / 1000)}s`

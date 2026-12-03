@@ -40,8 +40,8 @@ export class ApiKeyStore implements vscode.Disposable {
   /** Command: prompt for the key, store it securely, and offer to remove a plain-text copy. */
   public async promptAndStore(): Promise<void> {
     const value = await vscode.window.showInputBox({
-      title: 'LocalHost AI: Custom Server API Key',
-      prompt: 'Stored in your OS keychain via VS Code SecretStorage. Sent only to localhostAI.customServerUrl.',
+      title: vscode.l10n.t('LocalHost AI: Custom Server API Key'),
+      prompt: vscode.l10n.t('Stored in your OS keychain via VS Code SecretStorage. Sent only to localhostAI.customServerUrl.'),
       password: true,
       ignoreFocusOut: true,
     });
@@ -64,7 +64,7 @@ export class ApiKeyStore implements vscode.Disposable {
     );
     if (hasPlainText) {
       const choice = await vscode.window.showInformationMessage(
-        'API key saved securely. Remove the plain-text copy from localhostAI.customServerApiKey?',
+        vscode.l10n.t('API key saved securely. Remove the plain-text copy from localhostAI.customServerApiKey?'),
         'Remove',
         'Keep'
       );
@@ -72,7 +72,7 @@ export class ApiKeyStore implements vscode.Disposable {
         await removePlainTextKey(cfg);
       }
     } else {
-      vscode.window.showInformationMessage('LocalHost AI: API key saved securely.');
+      vscode.window.showInformationMessage(vscode.l10n.t('LocalHost AI: API key saved securely.'));
     }
   }
 
@@ -80,7 +80,7 @@ export class ApiKeyStore implements vscode.Disposable {
     await this.secrets.delete(SECRET_KEY);
     setSecretCustomServerApiKey(undefined);
     this.onDidChangeEmitter.fire();
-    vscode.window.showInformationMessage('LocalHost AI: Stored API key removed.');
+    vscode.window.showInformationMessage(vscode.l10n.t('LocalHost AI: Stored API key removed.'));
   }
 
   public dispose(): void {

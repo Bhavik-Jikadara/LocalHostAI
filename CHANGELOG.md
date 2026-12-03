@@ -5,6 +5,32 @@ All notable changes to **LocalHost AI** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-03
+
+### Added
+- **MCP client.** The agent can use tools from [Model Context Protocol](https://modelcontextprotocol.io) servers, both local programs (stdio) and remote servers (streamable HTTP), configured in `localhostAI.mcp.servers`. Every call asks for approval unless the tool is in the server's `autoApprove` list. **Show MCP Servers** shows status and tools. Servers run only in trusted workspaces and only from user settings.
+- **Agent commands in a terminal.** Approved commands run in a visible **LocalHost AI Agent** terminal through VS Code's shell integration, so you can watch them and answer prompts. Output and exit code go back to the model. Falls back to a hidden process without shell integration (`localhostAI.agent.runInTerminal`).
+- **Usage statistics.** **Show Usage Statistics** shows requests, tokens, model time and accepted completions and edits per day and per model, for 7, 30 or 90 days. They are kept only on your computer (`localhostAI.usageStats.enabled`).
+- **Localization.** Manifest strings moved to `package.nls.json` and runtime messages to `l10n/bundle.l10n.json`, ready for translations.
+- **Getting started walkthrough** covering servers, models, chat, the agent, autocomplete and project rules. Marketplace categories and keywords updated.
+
+### Fixed
+- On Linux and macOS, a real absolute path outside the workspace (e.g. `/home/me/other/x.txt`) was mapped into the workspace instead of being refused.
+
+## [0.7.0] - 2026-12-03
+
+### Added
+- **Images for vision models.** Paste or drop a screenshot into the chat box (or attach a PNG/JPEG/GIF/WebP file) and ask about it with a vision model such as `gemma3` or `qwen2.5vl`. With a text-only model, a notice offers to switch to an installed vision model.
+- **Context meter.** The chat header shows how much of the model's context window the conversation uses, using the server's own token count when it reports one. It turns amber at 75% and red at 90%.
+- **Separate autocomplete model.** Inline completions use their own model, either the one you pick with **LocalHost AI: Select Autocomplete Model** or, by default, the best small installed model that supports fill-in-the-middle. A large chat model no longer slows typing. Completions also see related code from recently used files of the same language. The status bar item shows the model, or warns when none can autocomplete.
+- **Next-edit suggestions** (opt-in, `localhostAI.nextEdit.enabled`). After you pause editing, the model predicts the follow-up edit, such as the other uses of something you just renamed, and shows it on the affected lines. `Tab` applies it, `Esc` dismisses it.
+- **Pull, load and unload models** from the chat panel's model menu (**Pull** button, ▶ / ■ on each model), the model Quick Pick, or the Command Palette. Pulling shows download progress and offers to switch to the new model.
+- **Tool calling for VS Code's model picker.** Local models with tool support are offered to Copilot Chat's agent mode: tool calls and results are passed through, and images too for vision models. Tool calls that a model writes as text are recognized and never shown raw.
+
+### Fixed
+- The chat box placeholder now mentions `@` mentions (the v0.6 hint was overwritten).
+- Retry and Edit keep the message's images.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added

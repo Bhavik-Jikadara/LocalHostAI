@@ -41,6 +41,14 @@ export interface ChatMessage {
   tool_calls?: ToolCall[];
   /** Present on `tool` messages: the call this result answers. */
   tool_call_id?: string;
+  /** Images for vision models, as `data:image/...;base64,` URLs (user messages only). */
+  images?: string[];
+}
+
+/** Token counts the server reported for one request. */
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
 }
 
 /** OpenAI-style function tool definition (JSON Schema parameters). */
@@ -60,6 +68,8 @@ export interface ChatStreamResult {
   finishReason?: string;
   /** True when the server stopped because it hit max_tokens. */
   truncated?: boolean;
+  /** Token counts, when the server reports them. */
+  usage?: TokenUsage;
 }
 
 export interface ChatCompletionRequest {
@@ -68,6 +78,8 @@ export interface ChatCompletionRequest {
   temperature: number;
   maxTokens: number;
   tools?: ToolDefinition[];
+  /** "required" forces a tool call (OpenAI tool_choice); default "auto". */
+  toolChoice?: 'auto' | 'required';
   signal?: AbortSignal;
   timeoutMs?: number;
 }
