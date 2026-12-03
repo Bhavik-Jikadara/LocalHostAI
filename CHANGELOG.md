@@ -5,6 +5,28 @@ All notable changes to **LocalHost AI** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-03
+
+### Changed
+- **Faster streaming in the chat panel.** Finished paragraphs and code blocks are rendered once instead of on every frame, and code is highlighted when its block closes. Long replies no longer slow down as they grow, and a model-list or server refresh during a reply no longer redraws the conversation.
+- **Conversations are stored one per key.** Saving a chat no longer rewrites every other chat, and two views of the same chat share it instead of overwriting each other. Existing chats are moved over automatically.
+- **Servers started later are found automatically.** While no server is reachable, LocalHost AI checks again after 15 s, 30 s, 60 s and then every 2 minutes (only while the window is focused).
+- **Logs use VS Code's log levels.** Debug lines are hidden unless you pick **Debug** in the output channel's log-level menu.
+- **Better token estimates** for code and for Chinese, Japanese and Korean text, so prompts are trimmed before the server rejects them.
+- **Generated tests open at the conventional path** next to the source file (`foo.test.ts`, `test_foo.py`, `foo_test.go`, `FooTest.java`, …) as an unsaved file, so **Save** puts them in place. Test framework detection uses the nearest `package.json`, which fixes monorepos.
+- Editor-tab chats are titled after the conversation.
+
+### Fixed
+- Commit messages now include untracked (new) files. Secret files are listed by name only.
+- Inline chat follows the selected code when you edit the file before refining an instruction, instead of editing the old position.
+- Custom prompts in Markdown mode shorten the selection or file to fit, never your instruction.
+- **Copy** on a reply no longer includes the model's thinking.
+- **New Chat** and **Add Selection to Chat** no longer wait forever when the chat view can't open.
+
+### Developer
+- Removed unused context-length code that duplicated model capability detection; one table of code-fence languages is shared.
+- 11 new unit tests (streaming Markdown, conversation storage and migration, token estimates, prompt trimming, test file paths, untracked files, range tracking).
+
 ## [1.0.0] - 2026-12-03
 
 ### Added

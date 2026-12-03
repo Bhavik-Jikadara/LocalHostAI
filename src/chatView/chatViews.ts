@@ -45,13 +45,27 @@ export class ChatViewManager implements vscode.WebviewViewProvider, vscode.Webvi
     waiters.forEach((resolve) => resolve(session));
   }
 
-  /** Reveals the sidebar chat and returns its session once the view exists. */
-  public async showSidebar(): Promise<ChatSession> {
+  /**
+   * Reveals the sidebar chat and returns its session once the view exists, or undefined if it
+   * did not appear within 10 seconds (for example when the view was removed from the layout).
+   */
+  public async showSidebar(): Promise<ChatSession | undefined> {
     await vscode.commands.executeCommand(`${CHAT_VIEW_ID}.focus`);
     if (this.sidebarSession) {
       return this.sidebarSession;
     }
-    return new Promise<ChatSession>((resolve) => this.sidebarWaiters.push(resolve));
+    return new Promise<ChatSession | undefined>((resolve) => {
+      const waiter = (session: ChatSession): void => {
+        clearTimeout(timer);
+        resolve(session);
+      };
+      const timer = setTimeout(() => {
+        this.sidebarWaiters = this.sidebarWaiters.filter((w) => w !== waiter);
+        this.engine.services.logger.warn('The LocalHost AI chat view did not open.');
+        resolve(undefined);
+      }, 10_000);
+      this.sidebarWaiters.push(waiter);
+    });
   }
 
   // Editor tabs --------------------------------------------------------------------------------
@@ -80,7 +94,22 @@ export class ChatViewManager implements vscode.WebviewViewProvider, vscode.Webvi
     panel.webview.html = buildChatHtml(panel.webview, this.extensionUri);
     const session = this.engine.createSession(panel.webview, true, conversationId);
     this.panels.add(panel);
+    // The tab shows the conversation's title, like the history list.
+    const updateTitle = (): void => {
+      const title = this.engine.store.get(session.conversationId)?.title;
+      panel.title = title && title !== 'New chat' ? truncateTitle(title) : 'LocalHost AI Chat';
+    };
+    updateTitle();
+    const subscriptions = [
+      session.onDidChangeConversation(updateTitle),
+      this.engine.store.onDidChange((id) => {
+        if (id === session.conversationId) {
+          updateTitle();
+        }
+      }),
+    ];
     panel.onDidDispose(() => {
+      subscriptions.forEach((s) => s.dispose());
       session.dispose();
       this.panels.delete(panel);
     });
@@ -91,4 +120,8 @@ export class ChatViewManager implements vscode.WebviewViewProvider, vscode.Webvi
       panel.dispose();
     }
   }
+}
+
+function truncateTitle(title: string): string {
+  return title.length > 40 ? `${title.slice(0, 39)}…` : title;
 }

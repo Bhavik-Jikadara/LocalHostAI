@@ -1,5 +1,4 @@
 import { normalizeBaseUrl } from './openAiCompatibleClient';
-import type { ServerEndpoint } from './types';
 
 /**
  * Detects a model's usable context window through each server's native (non-OpenAI) API.
@@ -56,45 +55,6 @@ export function parseLmStudioContextLength(payload: unknown): number | undefined
     return positiveInt(data.max_context_length);
   }
   return undefined;
-}
-
-/**
- * Queries the server for the model's context window. Returns undefined when the server
- * does not expose one (custom servers) or the request fails for any reason.
- */
-export async function fetchModelContextLength(
-  endpoint: ServerEndpoint,
-  modelId: string,
-  timeoutMs = 2000
-): Promise<number | undefined> {
-  if (endpoint.id === 'custom') {
-    return undefined;
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const root = toNativeRoot(endpoint.baseUrl);
-    if (endpoint.id === 'ollama') {
-      const response = await fetch(`${root}/api/show`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: modelId }),
-        signal: controller.signal,
-      });
-      return response.ok ? parseOllamaContextLength(await response.json()) : undefined;
-    }
-
-    const response = await fetch(`${root}/api/v0/models/${encodeURIComponent(modelId)}`, {
-      method: 'GET',
-      signal: controller.signal,
-    });
-    return response.ok ? parseLmStudioContextLength(await response.json()) : undefined;
-  } catch {
-    return undefined;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function positiveInt(value: number): number | undefined {

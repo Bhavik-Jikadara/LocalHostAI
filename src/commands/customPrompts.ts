@@ -13,7 +13,12 @@ import {
 } from '../services/llmSession';
 import { handleExtensionError } from '../ui/errorHandler';
 import { preserveTrailingNewline } from './codeActions';
-import { extractCodeFromResponse, renderPromptTemplate, templateUsesVariable } from '../utils/text';
+import {
+  extractCodeFromResponse,
+  renderPromptTemplate,
+  renderPromptTemplateWithin,
+  templateUsesVariable,
+} from '../utils/text';
 import { estimateTokens, trimTextToTokens } from '../context/tokenBudget';
 
 /**
@@ -23,7 +28,9 @@ import { estimateTokens, trimTextToTokens } from '../context/tokenBudget';
 export async function renderCustomPrompt(
   prompt: CustomPrompt,
   editor: vscode.TextEditor | undefined,
-  input?: string
+  input?: string,
+  /** When set, the selection and file are shortened to fit; the instruction never is. */
+  maxTokens?: number
 ): Promise<string | undefined> {
   let userInput = input ?? '';
   if (input === undefined && templateUsesVariable(prompt.prompt, 'input')) {
@@ -40,13 +47,17 @@ export async function renderCustomPrompt(
 
   const doc = editor?.document;
   const safeDoc = doc && !isSensitiveFileName(doc.fileName) ? doc : undefined;
-  return renderPromptTemplate(prompt.prompt, {
+  const variables = {
     selection: editor && safeDoc && !editor.selection.isEmpty ? safeDoc.getText(editor.selection) : '',
     file: safeDoc?.getText() ?? '',
     fileName: safeDoc ? path.basename(safeDoc.fileName) : '',
     language: doc?.languageId ?? 'plaintext',
     input: userInput,
-  });
+  };
+  if (maxTokens === undefined) {
+    return renderPromptTemplate(prompt.prompt, variables);
+  }
+  return renderPromptTemplateWithin(prompt.prompt, variables, maxTokens) ?? renderPromptTemplate(prompt.prompt, variables);
 }
 
 export function findCustomPrompt(name: string): CustomPrompt | undefined {
@@ -92,17 +103,22 @@ async function runCustomPrompt(services: ExtensionServices, prompt: CustomPrompt
     return;
   }
 
-  const rendered = await renderCustomPrompt(prompt, editor);
-  if (rendered === undefined) {
-    return;
-  }
   const resolved = await resolveActiveModel(services, { interactive: true });
   if (!resolved) {
     return;
   }
-
   const inputBudget = Math.max(256, resolved.params.contextLength - resolved.params.maxResponseTokens);
   const systemTokens = estimateTokens(resolved.params.systemPrompt) + 8;
+  // Answers in Markdown may read a shortened file; replace/new-file modes must see all the code.
+  const rendered = await renderCustomPrompt(
+    prompt,
+    editor,
+    undefined,
+    prompt.mode === 'markdown' ? inputBudget - systemTokens : undefined
+  );
+  if (rendered === undefined) {
+    return;
+  }
   if (prompt.mode !== 'markdown' && estimateTokens(rendered) > inputBudget - systemTokens) {
     // Trimming would cut the code (or the instruction) that the reply is meant to replace.
     await handleExtensionError(

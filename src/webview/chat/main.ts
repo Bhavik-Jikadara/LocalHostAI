@@ -14,6 +14,7 @@ import type {
 } from '../../chatView/protocol';
 import { activeMention } from '../../codebase/mentions';
 import { diffHtml, escapeHtml, renderMarkdown } from './markdown';
+import { StreamingMarkdownState } from './streaming';
 
 declare function acquireVsCodeApi(): {
   postMessage(message: WebviewToExtension): void;
@@ -28,6 +29,29 @@ let state: ViewState | undefined;
 const messageElements = new Map<string, HTMLElement>();
 const pendingRenders = new Set<string>();
 let renderScheduled = false;
+
+/**
+ * The text part of a reply that is still streaming. Finished Markdown blocks are rendered once
+ * into `stableEl`; only the unfinished end is re-rendered (without highlighting) each frame.
+ */
+interface LiveText {
+  partIndex: number;
+  stableEl: HTMLElement;
+  tailEl: HTMLElement;
+  tracker: StreamingMarkdownState;
+}
+const liveTexts = new Map<string, LiveText>();
+
+function updateLiveText(live: LiveText, text: string): void {
+  const { reset, append, tail } = live.tracker.next(text);
+  if (reset) {
+    live.stableEl.innerHTML = '';
+  }
+  if (append) {
+    live.stableEl.insertAdjacentHTML('beforeend', renderMarkdown(append, false));
+  }
+  live.tailEl.innerHTML = renderMarkdown(tail, true, { highlight: false });
+}
 let slashIndex = 0;
 let mentionItems: MentionItem[] = [];
 let mentionIndex = 0;
@@ -134,6 +158,29 @@ function renderAll(): void {
     }
   }
   scrollToBottom(true);
+}
+
+/**
+ * Refreshes everything except the message list, and re-renders only messages that changed
+ * (`before` is the previous list with the same ids; undefined means none changed).
+ */
+function renderChrome(before: readonly UiMessage[] | undefined): void {
+  if (!state) {
+    return;
+  }
+  vscode.setState({ conversationId: state.conversationId });
+  renderToolbar();
+  renderChips();
+  renderHistory();
+  renderBusy();
+  if (before) {
+    state.messages.forEach((message, i) => {
+      const el = messageElements.get(message.id);
+      if (el && JSON.stringify(message) !== JSON.stringify(before[i])) {
+        fillMessage(el, message);
+      }
+    });
+  }
 }
 
 function renderToolbar(): void {
@@ -546,6 +593,7 @@ function renderMessage(message: UiMessage): HTMLElement {
 
 function fillMessage(el: HTMLElement, message: UiMessage): void {
   el.innerHTML = '';
+  liveTexts.delete(message.id);
   if (message.role === 'user') {
     const row = document.createElement('div');
     row.className = 'user-row';
@@ -585,16 +633,28 @@ function fillMessage(el: HTMLElement, message: UiMessage): void {
   }`;
   el.appendChild(head);
 
-  for (const part of message.parts) {
+  message.parts.forEach((part, index) => {
     if (part.kind === 'text') {
       const body = document.createElement('div');
       body.className = 'markdown';
-      body.innerHTML = renderMarkdown(part.text, Boolean(message.pending));
+      if (message.pending && index === message.parts.length - 1) {
+        const live: LiveText = {
+          partIndex: index,
+          stableEl: document.createElement('div'),
+          tailEl: document.createElement('div'),
+          tracker: new StreamingMarkdownState(),
+        };
+        body.append(live.stableEl, live.tailEl);
+        liveTexts.set(message.id, live);
+        updateLiveText(live, part.text);
+      } else {
+        body.innerHTML = renderMarkdown(part.text, Boolean(message.pending));
+      }
       el.appendChild(body);
     } else {
       el.appendChild(renderTool(part.tool));
     }
-  }
+  });
 
   if (message.pending && message.parts.length === 0) {
     const typing = document.createElement('div');
@@ -631,7 +691,12 @@ function fillMessage(el: HTMLElement, message: UiMessage): void {
       '<button class="icon-btn" data-msg-action="copy" title="Copy response"><i class="codicon codicon-copy"></i></button>' +
       '<button class="icon-btn" data-msg-action="retry" title="Regenerate"><i class="codicon codicon-refresh"></i></button>';
     actions.querySelector('[data-msg-action="copy"]')?.addEventListener('click', () => {
-      const text = message.parts.map((p) => (p.kind === 'text' ? p.text : '')).join('');
+      // Copy the answer, not the model's reasoning.
+      const text = message.parts
+        .map((p) => (p.kind === 'text' ? p.text : ''))
+        .join('')
+        .replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
+        .trim();
       send({ type: 'codeAction', action: 'copy', code: text });
     });
     actions.querySelector('[data-msg-action="retry"]')?.addEventListener('click', () => send({ type: 'retry' }));
@@ -778,7 +843,11 @@ function appendDelta(messageId: string, text: string): void {
       for (const id of pendingRenders) {
         const m = state?.messages.find((x) => x.id === id);
         const el = messageElements.get(id);
-        if (m && el) {
+        const live = liveTexts.get(id);
+        const lastPart = m?.parts[m.parts.length - 1];
+        if (m && live && lastPart?.kind === 'text' && live.partIndex === m.parts.length - 1) {
+          updateLiveText(live, lastPart.text);
+        } else if (m && el) {
           fillMessage(el, m);
         }
       }
@@ -1165,12 +1234,27 @@ window.addEventListener('message', (event: MessageEvent<ExtensionToWebview>) => 
   const msg = event.data;
   switch (msg.type) {
     case 'state': {
-      const conversationChanged = state?.conversationId !== msg.state.conversationId;
+      const previous = state;
+      const conversationChanged = previous?.conversationId !== msg.state.conversationId;
+      const sameMessages =
+        !conversationChanged &&
+        previous !== undefined &&
+        previous.messages.length > 0 &&
+        previous.messages.length === msg.state.messages.length &&
+        previous.messages.every((m, i) => m.id === msg.state.messages[i].id);
+      if (sameMessages && msg.state.busy) {
+        // The webview's copies already hold the streamed text.
+        msg.state.messages = previous.messages;
+      }
       state = msg.state;
       if (conversationChanged) {
         historyPanel.hidden = true;
       }
-      renderAll();
+      if (sameMessages) {
+        renderChrome(previous.messages === state.messages ? undefined : previous.messages);
+      } else {
+        renderAll();
+      }
       break;
     }
     case 'message':

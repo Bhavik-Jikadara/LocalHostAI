@@ -19,8 +19,12 @@ export async function detectTestFramework(document: vscode.TextDocument): Promis
 
   const lang = document.languageId;
   if (['javascript', 'typescript', 'javascriptreact', 'typescriptreact'].includes(lang)) {
-    const pkg = await readJson(vscode.Uri.joinPath(folder.uri, 'package.json'));
-    if (pkg) {
+    // In a monorepo the nearest package.json (walking up to the workspace folder) decides.
+    for (const dir of foldersUpTo(document.uri, folder.uri)) {
+      const pkg = await readJson(vscode.Uri.joinPath(dir, 'package.json'));
+      if (!pkg) {
+        continue;
+      }
       const deps = {
         ...(pkg.dependencies as Record<string, string> | undefined),
         ...(pkg.devDependencies as Record<string, string> | undefined),
@@ -48,6 +52,21 @@ export async function detectTestFramework(document: vscode.TextDocument): Promis
   }
 
   return defaultForLanguage(lang);
+}
+
+/** The document's folder and each parent up to (and including) `root`, nearest first. */
+function foldersUpTo(document: vscode.Uri, root: vscode.Uri): vscode.Uri[] {
+  const folders: vscode.Uri[] = [];
+  let dir = vscode.Uri.joinPath(document, '..');
+  const rootPath = root.path.replace(/\/$/, '');
+  for (let i = 0; i < 30; i++) {
+    folders.push(dir);
+    if (dir.path.replace(/\/$/, '') === rootPath || !dir.path.startsWith(rootPath)) {
+      break;
+    }
+    dir = vscode.Uri.joinPath(dir, '..');
+  }
+  return folders;
 }
 
 function defaultForLanguage(languageId: string): string | undefined {

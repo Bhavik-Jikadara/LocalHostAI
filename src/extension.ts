@@ -21,11 +21,11 @@ import { ServerDiscoveryService } from './services/serverDiscovery';
 import { InlineCompletionStatus } from './ui/inlineStatus';
 import { StatusBarController } from './ui/statusBar';
 import { UsageService } from './usage/usageService';
-import { ChannelLogger } from './utils/logger';
+import { LevelledLogger, type Logger } from './utils/logger';
 
 export function activate(context: vscode.ExtensionContext): void {
-  const outputChannel = vscode.window.createOutputChannel('LocalHost AI');
-  const logger = new ChannelLogger(outputChannel);
+  const outputChannel = vscode.window.createOutputChannel('LocalHost AI', { log: true });
+  const logger = new LevelledLogger(outputChannel);
   logger.info('Activating LocalHost AI...');
 
   // Local usage statistics first, so every request is counted.
@@ -76,12 +76,12 @@ export function activate(context: vscode.ExtensionContext): void {
     chatViews,
     ...chatViews.register(),
     vscode.commands.registerCommand('localhostAI.openChat', () => chatViews.showSidebar()),
-    vscode.commands.registerCommand('localhostAI.newChat', async () => (await chatViews.showSidebar()).newChat()),
+    vscode.commands.registerCommand('localhostAI.newChat', async () => (await chatViews.showSidebar())?.newChat()),
     vscode.commands.registerCommand('localhostAI.openChatInEditor', (conversationId?: unknown) =>
       chatViews.openPanel(typeof conversationId === 'string' ? conversationId : undefined)
     ),
     vscode.commands.registerCommand('localhostAI.addSelectionToChat', async () =>
-      (await chatViews.showSidebar()).attachSelection()
+      (await chatViews.showSidebar())?.attachSelection()
     ),
     vscode.commands.registerCommand('localhostAI.inlineChat', () => runInlineChat(services)),
     vscode.commands.registerCommand('localhostAI.selectCompletionModel', () => selectCompletionModel(services, inlineProvider)),
@@ -180,7 +180,7 @@ async function selectCompletionModel(
 }
 
 /** Builds or refreshes the @codebase index for every workspace folder, with progress. */
-async function indexCodebase(chatEngine: ChatEngine, logger: ChannelLogger): Promise<void> {
+async function indexCodebase(chatEngine: ChatEngine, logger: Logger): Promise<void> {
   const folders = vscode.workspace.workspaceFolders ?? [];
   if (folders.length === 0) {
     void vscode.window.showInformationMessage(vscode.l10n.t('Open a folder to index it for @codebase.'));

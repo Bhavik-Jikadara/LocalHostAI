@@ -45,6 +45,7 @@
   "LocalHost AI: Select Local Model": "LocalHost AI: Select Local Model",
   "LocalHost AI: Stored API key removed.": "LocalHost AI: Stored API key removed.",
   "LocalHost AI: The built-in Git extension is not available.": "LocalHost AI: The built-in Git extension is not available.",
+  "LocalHost AI: The code for this inline chat was changed. Select it again and retry.": "LocalHost AI: The code for this inline chat was changed. Select it again and retry.",
   "LocalHost AI: The Git repository is no longer available.": "LocalHost AI: The Git repository is no longer available.",
   "LocalHost AI: There are no changes to describe.": "LocalHost AI: There are no changes to describe.",
   "LocalHost AI: Using {0} — {1}": "LocalHost AI: Using {0} — {1}",

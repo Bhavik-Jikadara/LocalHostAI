@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { estimateTokens } from '../context/tokenBudget';
+import { charsForTokens, estimateTokens } from '../context/tokenBudget';
 import { buildCommitMessagePrompt } from '../prompts/prompts';
 import { LocalHostAiError } from '../provider/errors';
 import {
@@ -42,7 +42,7 @@ export async function generateCommitMessage(
     256,
     resolved.params.contextLength - Math.min(resolved.params.maxResponseTokens, 512) - overheadTokens
   );
-  const trimmedDiff = trimDiffForPrompt(diff, diffTokenBudget * 4);
+  const trimmedDiff = trimDiffForPrompt(diff, charsForTokens(diff, diffTokenBudget));
 
   const raw = await generate(resolved, logger, {
     messages: [
